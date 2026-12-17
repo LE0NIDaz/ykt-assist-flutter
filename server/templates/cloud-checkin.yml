@@ -1,0 +1,37 @@
+# 云端定时签到（GitHub Actions 版）
+
+放在**公开仓库**里使用（公开仓库的 Actions 分钟数免费无限；私有仓库会吃掉你的额度）。
+把本文件复制到目标仓库的 `.github/workflows/cloud-checkin.yml`。
+
+在仓库 Settings → Secrets and variables → Actions 里新增：
+
+- `YKT_CONFIG`：整份配置的 JSON（见 `server/config.example.json`），只放 cookie，不放密码
+
+动作每 5 分钟触发一次，每次持续轮询 5 分钟（间隔 15 秒），首尾相接基本是连续的。
+
+```yaml
+name: ykt-cloud-checkin
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ykt-cloud-checkin
+  cancel-in-progress: false
+
+jobs:
+  checkin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run check-in loop
+        env:
+          YKT_CONFIG: ${{ secrets.YKT_CONFIG }}
+        run: python server/ykt_cloud.py --once --duration 290 --interval 15
+```

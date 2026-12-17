@@ -1,0 +1,16 @@
+{
+  "domain": "www.yuketang.cn",
+  "poll_seconds": 15,
+  "accounts": [
+    {
+      "name": "我的账号",
+      "cookie": "sessionid=把这里换成你的; csrftoken=还有这个",
+      "auto_answer": false,
+      "ai": {
+        "endpoint": "https://api.deepseek.com/v1",
+        "model": "deepseek-chat",
+        "api_key": "sk-..."
+      }
+    }
+  ]
+}

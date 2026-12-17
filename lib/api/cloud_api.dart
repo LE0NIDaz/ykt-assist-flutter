@@ -1,0 +1,159 @@
+import 'package:dio/dio.dart';
+
+import '../core/errors.dart';
+import '../state/cloud_config.dart';
+
+/// 云端助手的 HTTP 客户端（自建服务器，不走雨课堂的 cookie）。
+class CloudApi {
+  CloudApi(this.config);
+
+  final CloudConfig config;
+
+  Dio get _dio => Dio(
+        BaseOptions(
+          baseUrl: config.normalizedUrl,
+          connectTimeout: const Duration(seconds: 8),
+          receiveTimeout: const Duration(seconds: 20),
+          headers: {'X-Token': config.token},
+          validateStatus: (_) => true,
+        ),
+      );
+
+  /// 网络抖动（比如切代理、切后台）时自动重试一次，重试用新的连接。
+  Future<Response<dynamic>> _send(String path, {Map<String, dynamic>? body}) async {
+    Object? lastError;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final dio = _dio;
+        return body == null
+            ? await dio.get<dynamic>(path)
+            : await dio.post<dynamic>(path, data: body);
+      } on DioException catch (e) {
+        lastError = e;
+        final retryable = e.type == DioExceptionType.connectionError ||
+            e.type == DioExceptionType.connectionTimeout ||
+            e.type == DioExceptionType.receiveTimeout ||
+            e.type == DioExceptionType.unknown;
+        if (!retryable || attempt == 1) break;
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      }
+    }
+    throw RainException(
+      '连不上服务器（${config.normalizedUrl}）：${_describe(lastError)}',
+    );
+  }
+
+  String _describe(Object? error) {
+    if (error is DioException) {
+      final inner = error.error?.toString() ?? error.message ?? error.type.name;
+      return inner;
+    }
+    return error?.toString() ?? '未知错误';
+  }
+
+  Future<Map<String, dynamic>> _get(String path) async {
+    final response = await _send(path);
+    return _unwrap(response);
+  }
+
+  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body) async {
+    final response = await _send(path, body: body);
+    return _unwrap(response);
+  }
+
+  Map<String, dynamic> _unwrap(Response<dynamic> response) {
+    if (response.statusCode == 401) {
+      throw RainException('口令不正确');
+    }
+    final data = response.data;
+    if (data is Map) {
+      return Map<String, dynamic>.from(data);
+    }
+    throw RainException('服务器返回了意外的内容（HTTP ${response.statusCode}）');
+  }
+
+  /// 自检：DNS/TCP/TLS/接口/签到演练。
+  Future<List<CloudCheckItem>> health() async {
+    final data = await _get('/api/health');
+    final items = (data['items'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => CloudCheckItem(
+              name: (e['name'] ?? '').toString(),
+              ok: e['ok'] == true,
+              detail: (e['detail'] ?? '').toString(),
+              ms: e['ms'] is num ? (e['ms'] as num).toInt() : 0,
+            ))
+        .toList();
+    return items;
+  }
+
+  /// 运行状态 + 最近事件。
+  Future<Map<String, dynamic>> status() => _get('/api/status');
+
+  /// 总开关 / 单账号开关。
+  Future<void> setEnabled({required bool enabled, String? account, bool? accountEnabled}) async {
+    await _post('/api/settings', {
+      'enabled': enabled,
+      if (account != null) 'account': {'name': account, 'enabled': accountEnabled ?? enabled},
+    });
+  }
+
+  /// 延时 / 签到时段。
+  Future<void> setTiming({required int delaySeconds, required bool windowEnabled, String? start, String? end}) async {
+    await _post('/api/settings', {
+      'delaySeconds': delaySeconds,
+      'window': {
+        'enabled': windowEnabled,
+        if (start != null) 'start': start,
+        if (end != null) 'end': end,
+      },
+    });
+  }
+
+  /// 切换云端模式：auto=自动检测；qr=扫码同步；off=关闭。
+  Future<void> setMode(String mode) async {
+    await _post('/api/settings', {'mode': mode});
+  }
+
+  /// 把现场扫到的二维码原文交给云端，让所有账号换 ticket 并签到。
+  Future<List<Map<String, dynamic>>> submitQr(String qrContent) async {
+    final data = await _post('/api/qr', {'qrContent': qrContent});
+    final raw = data['results'];
+    if (raw is! List) return const [];
+    return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  /// 上传整份签到时间表（覆盖）。
+  Future<void> setTasks(List<Map<String, dynamic>> tasks) async {
+    await _post('/api/settings', {'tasks': tasks});
+  }
+
+  /// 清空服务端的事件记录。
+  Future<void> clearEvents() => _post('/api/events/clear', {});
+
+  /// 删除某个账号的凭据。
+  Future<void> removeAccount(String name) => _post('/api/remove', {'name': name});
+
+  /// 上传账号凭据。
+  Future<int> register({
+    required String name,
+    required String cookie,
+    String? domain,
+  }) async {
+    final data = await _post('/api/register', {
+      'accounts': [
+        {'name': name, 'cookie': cookie, if (domain != null) 'domain': domain},
+      ],
+    });
+    return data['count'] is num ? (data['count'] as num).toInt() : 0;
+  }
+}
+
+class CloudCheckItem {
+  CloudCheckItem({required this.name, required this.ok, required this.detail, required this.ms});
+
+  final String name;
+  final bool ok;
+  final String detail;
+  final int ms;
+}

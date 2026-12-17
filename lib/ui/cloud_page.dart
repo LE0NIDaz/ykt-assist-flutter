@@ -1,0 +1,705 @@
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../api/cloud_api.dart';
+import '../core/errors.dart';
+import '../core/http.dart';
+import '../models/user.dart';
+import '../state/accounts.dart';
+import '../state/cloud_config.dart';
+import 'cloud_schedule.dart';
+import 'widgets.dart';
+
+
+const _deployUrl = 'https://deploy.workers.cloudflare.com/?url=https://github.com/LE0NIDaz/ykt-cloud-deploy';
+const _guideUrl = 'https://github.com/LE0NIDaz/ykt-cloud-deploy#%E4%B8%80%E9%94%AE%E9%83%A8%E7%BD%B2';
+
+/// 云端签到设置：填服务器地址 + 口令，上传凭据，查看服务端自检与状态。
+class CloudPage extends StatefulWidget {
+  const CloudPage({super.key});
+
+  @override
+  State<CloudPage> createState() => _CloudPageState();
+}
+
+class _CloudPageState extends State<CloudPage> {
+  late CloudConfig _config = CloudConfig.load();
+  late final TextEditingController _url = TextEditingController(text: _config.baseUrl);
+  late final TextEditingController _token = TextEditingController(text: _config.token);
+
+  bool _busy = false;
+  int _delaySeconds = 0;
+  bool _windowEnabled = false;
+  String _windowStart = '08:00';
+  String _windowEnd = '22:00';
+  bool _timingLoaded = false;
+
+  /// 服务器当前模式：auto / qr / off。
+  String get _mode => (_status?['mode'] ?? (_status?['enabled'] == false ? 'off' : 'auto')).toString();
+  List<ScheduleTask> _tasks = [];
+  List<CloudCheckItem>? _checks;
+  Map<String, dynamic>? _status;
+  String? _error;
+
+  @override
+  void dispose() {
+    _url.dispose();
+    _token.dispose();
+    super.dispose();
+  }
+
+  CloudConfig get _current => CloudConfig(baseUrl: _url.text, token: _token.text);
+
+  Future<void> _saveAndRun(Future<void> Function(CloudApi api) action) async {
+    final config = _current;
+    if (!config.configured) {
+      setState(() => _error = '请先填写服务器地址和口令');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await config.save();
+      _config = config;
+      await action(CloudApi(config));
+    } on RainException catch (e) {
+      setState(() => _error = e.message);
+    } catch (e) {
+      setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _testConnection() => _saveAndRun((api) async {
+        final items = await api.health();
+        final status = await api.status();
+        if (!mounted) return;
+        setState(() {
+          _checks = items;
+          _status = status;
+        });
+      });
+
+  /// 多账号时先选一个再上传；服务器按账号名合并，不会顶掉别人。
+  Future<RainUser?> _pickAccount() async {
+    final users = AccountStore.instance.users;
+    if (users.isEmpty) return null;
+    if (users.length == 1) return users.first;
+    final current = AccountStore.instance.current;
+    return showDialog<RainUser>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('选择要上传的账号'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              for (final user in users)
+                ListTile(
+                  leading: Icon(
+                    user.storageId == current?.storageId
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    size: 20,
+                  ),
+                  title: Text(user.name.isEmpty ? user.uid : user.name),
+                  subtitle: Text(user.server.storageKey, style: const TextStyle(fontSize: 11)),
+                  onTap: () => Navigator.pop(context, user),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _upload() async {
+    final user = await _pickAccount();
+    if (user == null) {
+      if (mounted) setState(() => _error = '没有可上传的账号，请先登录');
+      return;
+    }
+    await _saveAndRun((api) async {
+      final http = await RainHttp.forUser(user.server, user.uid);
+      final cookie = http.cookies.headerFor(Uri.parse(user.server.baseUrl));
+      if (cookie.isEmpty) throw RainException('没有可上传的 cookie，请重新登录');
+      final count = await api.register(
+        name: user.name.isEmpty ? user.uid : user.name,
+        cookie: cookie,
+        domain: user.server.host,
+      );
+      if (!mounted) return;
+      showMessage(context, '已上传，服务器现在共有 $count 个账号');
+    });
+  }
+
+
+  List<CloudAccount> get _accounts {
+    final raw = _status?['accounts'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => CloudAccount(
+              name: (e['name'] ?? '').toString(),
+              domain: (e['domain'] ?? '').toString(),
+              enabled: e['enabled'] != false,
+            ))
+        .toList();
+  }
+
+  /// 服务端返回的是 ISO/UTC 时间，这里转成本机时区显示。
+  String _formatTime(dynamic value) {
+    final text = (value ?? '').toString();
+    final parsed = DateTime.tryParse(text);
+    if (parsed == null) return text;
+    final local = parsed.toLocal();
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${local.month}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
+  }
+
+  Future<void> _refreshStatus() async {
+    final status = await CloudApi(_config).status();
+    if (!mounted) return;
+    setState(() {
+      _status = status;
+      if (!_timingLoaded) {
+        _delaySeconds = (status['delaySeconds'] is num) ? (status['delaySeconds'] as num).toInt() : 0;
+        final window = status['window'];
+        if (window is Map) {
+          _windowEnabled = window['enabled'] == true;
+          _windowStart = (window['start'] ?? '08:00').toString();
+          _windowEnd = (window['end'] ?? '22:00').toString();
+        }
+        _timingLoaded = true;
+      }
+      final rawTasks = status['tasks'];
+      if (rawTasks is List) {
+        _tasks = rawTasks
+            .whereType<Map>()
+            .map((e) => ScheduleTask.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      }
+    });
+  }
+
+  Future<void> _saveTiming() async {
+    setState(() => _busy = true);
+    try {
+      await CloudApi(_config).setTiming(
+        delaySeconds: _delaySeconds,
+        windowEnabled: _windowEnabled,
+        start: _windowStart,
+        end: _windowEnd,
+      );
+      await _refreshStatus();
+      if (mounted) showMessage(context, '已保存');
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _pickTime({required bool isStart}) async {
+    final parts = (isStart ? _windowStart : _windowEnd).split(':');
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(
+        hour: int.tryParse(parts.first) ?? 8,
+        minute: int.tryParse(parts.length > 1 ? parts[1] : '0') ?? 0,
+      ),
+    );
+    if (picked == null) return;
+    final text = '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+    setState(() {
+      if (isStart) {
+        _windowStart = text;
+      } else {
+        _windowEnd = text;
+      }
+    });
+    await _saveTiming();
+  }
+
+  Future<void> _persistTasks(List<ScheduleTask> tasks) async {
+    setState(() {
+      _tasks = tasks;
+      _busy = true;
+    });
+    try {
+      await saveTasks(_config, tasks);
+      await _refreshStatus();
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _editTask([ScheduleTask? task]) async {
+    final result = await Navigator.of(context).push<ScheduleTask>(
+      MaterialPageRoute(
+        builder: (_) => ScheduleTaskPage(config: _config, initial: task),
+      ),
+    );
+    if (result == null) return;
+    final next = [..._tasks];
+    final index = next.indexWhere((e) => e.id == result.id);
+    if (index >= 0) {
+      next[index] = result;
+    } else {
+      next.add(result);
+    }
+    await _persistTasks(next);
+  }
+
+  Future<void> _deleteTask(ScheduleTask task) async {
+    final next = _tasks.where((e) => e.id != task.id).toList();
+    await _persistTasks(next);
+  }
+
+  String get _delayLabel {
+    if (_delaySeconds == 0) return '立即（下一次轮询就签）';
+    if (_delaySeconds < 60) return '$_delaySeconds 秒';
+    final minutes = _delaySeconds ~/ 60;
+    final rest = _delaySeconds % 60;
+    return rest == 0 ? '$minutes 分钟' : '$minutes 分 $rest 秒';
+  }
+
+
+  Future<void> _openUrl(String url) async {
+    final uri = Uri.parse(url);
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && mounted) showMessage(context, '打不开浏览器，请手动访问：$url');
+    } catch (_) {
+      if (mounted) showMessage(context, '打不开浏览器，请手动访问：$url');
+    }
+  }
+
+  void _showGuide() {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('怎么用'),
+        content: const SingleChildScrollView(
+          child: Text(
+            '① 点「一键部署」→ 用 GitHub 登录 → 授权 Cloudflare → 确认部署（约 2 分钟）\n\n'
+            '② 部署完进入该 Worker → Settings → Variables and Secrets，添加两个 Secret：\n'
+            '    · YKT_TOKEN：随便设一个口令\n'
+            '    · DATA_KEY：64 位十六进制（教程页有一键生成代码）\n\n'
+            '③ 同一个 Worker 的 Settings → Triggers，确认有 Cron：* * * * *\n\n'
+            '④ 回到这里，把 Worker 地址（https://xxx.workers.dev）和 YKT_TOKEN 填上\n\n'
+            '⑤ 点「连接并自检」，通过后点「上传凭据」\n\n'
+            '之后手机和电脑都不用管，Cloudflare 每分钟自查一次。',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => _openUrl(_guideUrl), child: const Text('打开网页版教程')),
+          FilledButton(onPressed: () => Navigator.pop(context), child: const Text('知道了')),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('云端签到')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(
+            '服务器跑在 Cloudflare 上（免费、不用开电脑）。'
+            '没部署过就先点「一键部署」，按提示授权即可；部署完把地址和口令填在下面。',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: () => _openUrl(_deployUrl),
+                  icon: const Icon(Icons.rocket_launch_outlined),
+                  label: const Text('一键部署'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => _showGuide(),
+                  icon: const Icon(Icons.menu_book_outlined),
+                  label: const Text('使用教程'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _url,
+            decoration: const InputDecoration(
+              labelText: '服务器地址',
+              hintText: 'http://192.168.1.10:8765',
+              border: OutlineInputBorder(),
+            ),
+            keyboardType: TextInputType.url,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _token,
+            decoration: const InputDecoration(
+              labelText: '访问口令',
+              hintText: '启动服务器时的 --token',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: _busy ? null : _testConnection,
+                  icon: const Icon(Icons.network_check),
+                  label: const Text('连接并自检'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  onPressed: _busy ? null : _upload,
+                  icon: const Icon(Icons.cloud_upload_outlined),
+                  label: const Text('上传凭据'),
+                ),
+              ),
+            ],
+          ),
+          if (_busy) const Padding(
+            padding: EdgeInsets.only(top: 16),
+            child: LinearProgressIndicator(),
+          ),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 16),
+              child: Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+            ),
+          if (_checks != null) ...[
+            const SizedBox(height: 20),
+            Text('服务端自检', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 8),
+            for (final item in _checks!)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  item.ok ? Icons.check_circle : Icons.error_outline,
+                  color: item.ok ? Colors.green : theme.colorScheme.error,
+                  size: 20,
+                ),
+                title: Text(item.name),
+                subtitle: Text(item.detail),
+                trailing: item.ms > 0 ? Text('${item.ms}ms', style: theme.textTheme.labelSmall) : null,
+              ),
+          ],
+          if (_status != null) ...[
+            const SizedBox(height: 12),
+            Text('模式', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 4),
+            Text(
+              (() {
+                switch (_mode) {
+                  case 'qr':
+                    return '扫码同步：服务器不再定时检查课程，只在收到二维码原文时统一签到（适合老师开动态二维码的课）。';
+                  case 'off':
+                    return '已关闭：服务器不做任何签到，已上传的凭据仍保留。';
+                  default:
+                    return '自动检测：服务器每分钟检查一次课程，发现开课就按延时/时间表签到（动态二维码课堂会被拒绝）。';
+                }
+              })(),
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final entry in const [
+                  ('auto', '自动检测'),
+                  ('qr', '扫码同步'),
+                  ('off', '关闭'),
+                ])
+                  ChoiceChip(
+                    label: Text(entry.$2),
+                    selected: _mode == entry.$1,
+                    onSelected: _busy
+                        ? null
+                        : (_) async {
+                            setState(() {
+                              _busy = true;
+                              _status = {..._status!, 'mode': entry.$1, 'enabled': entry.$1 != 'off'};
+                            });
+                            try {
+                              await CloudApi(_config).setMode(entry.$1);
+                              await _refreshStatus();
+                            } catch (e) {
+                              if (mounted) setState(() => _error = '$e');
+                            } finally {
+                              if (mounted) setState(() => _busy = false);
+                            }
+                          },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            for (final account in _accounts)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  account.enabled ? Icons.check_circle : Icons.pause_circle_outline,
+                  size: 20,
+                  color: account.enabled ? Colors.green : theme.colorScheme.outline,
+                ),
+                title: Text(account.name.isEmpty ? '我的账号' : account.name),
+                subtitle: Text(account.domain),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Switch(
+                      value: account.enabled,
+                      onChanged: _busy
+                          ? null
+                          : (value) async {
+                              setState(() => _busy = true);
+                              try {
+                                await CloudApi(_config)
+                                    .setEnabled(enabled: true, account: account.name, accountEnabled: value);
+                                await _refreshStatus();
+                              } catch (e) {
+                                if (mounted) setState(() => _error = '$e');
+                              } finally {
+                                if (mounted) setState(() => _busy = false);
+                              }
+                            },
+                    ),
+                    IconButton(
+                      tooltip: '删除这个账号的凭据',
+                      onPressed: _busy
+                          ? null
+                          : () async {
+                              final ok = await showDialog<bool>(
+                                context: context,
+                                builder: (context) => AlertDialog(
+                                  title: const Text('删除凭据？'),
+                                  content: Text('服务器会删除 ${account.name} 的 cookie，之后不再为它签到。'),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(context, false),
+                                      child: const Text('取消'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () => Navigator.pop(context, true),
+                                      child: const Text('删除'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (ok != true) return;
+                              setState(() => _busy = true);
+                              try {
+                                await CloudApi(_config).removeAccount(account.name);
+                                await _refreshStatus();
+                              } catch (e) {
+                                if (mounted) setState(() => _error = '$e');
+                              } finally {
+                                if (mounted) setState(() => _busy = false);
+                              }
+                            },
+                      icon: const Icon(Icons.delete_outline, size: 20),
+                    ),
+                  ],
+                ),
+              ),
+            if (_mode == 'auto') ...[
+            const SizedBox(height: 16),
+            Text('定时与延时', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 4),
+            Text(
+              '发现开课后等一会儿再签，避免"秒签"太显眼。'
+              '服务器每分钟检查一次，所以实际延时会有 1 分钟左右的误差。',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            Text('延时：$_delayLabel', style: theme.textTheme.bodyMedium),
+            Slider(
+              value: _delaySeconds.toDouble().clamp(0, 1800),
+              max: 1800,
+              divisions: 60,
+              label: _delayLabel,
+              onChanged: _busy
+                  ? null
+                  : (value) => setState(() => _delaySeconds = (value / 30).round() * 30),
+              onChangeEnd: (_) => _saveTiming(),
+            ),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final preset in [0, 60, 120, 300, 600])
+                  ChoiceChip(
+                    label: Text(preset == 0 ? '立即' : '${preset ~/ 60} 分钟'),
+                    selected: _delaySeconds == preset,
+                    onSelected: _busy
+                        ? null
+                        : (_) {
+                            setState(() => _delaySeconds = preset);
+                            _saveTiming();
+                          },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: _windowEnabled,
+              onChanged: _busy
+                  ? null
+                  : (value) async {
+                      setState(() => _windowEnabled = value);
+                      await _saveTiming();
+                    },
+              title: const Text('只在指定时段签到'),
+              subtitle: Text(
+                _windowEnabled ? '$_windowStart - $_windowEnd 之外不签到' : '全天都可以签',
+              ),
+            ),
+            if (_windowEnabled)
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _busy ? null : () => _pickTime(isStart: true),
+                      child: Text('开始 $_windowStart'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _busy ? null : () => _pickTime(isStart: false),
+                      child: Text('结束 $_windowEnd'),
+                    ),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Text('签到时间表', style: theme.textTheme.titleSmall),
+                const Spacer(),
+                TextButton.icon(
+                  onPressed: _busy ? null : () => _editTask(),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('新增'),
+                ),
+              ],
+            ),
+            Text(
+              _tasks.isEmpty
+                  ? '没有时间表时全天都在检查。加一条之后，只在设定时间前后检查指定课程。'
+                  : '只在下面这些时间段检查；没配课程的任务对全部课程生效。',
+              style: theme.textTheme.bodySmall,
+            ),
+            for (final task in _tasks)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  task.enabled ? Icons.event_available : Icons.event_busy,
+                  color: task.enabled ? theme.colorScheme.primary : theme.colorScheme.outline,
+                ),
+                title: Text('${task.weekdayLabel} ${task.time}'),
+                subtitle: Text(task.courseLabel, maxLines: 1, overflow: TextOverflow.ellipsis),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Switch(
+                      value: task.enabled,
+                      onChanged: _busy
+                          ? null
+                          : (value) {
+                              final next = _tasks
+                                  .map((e) => e.id == task.id
+                                      ? ScheduleTask(
+                                          id: e.id,
+                                          time: e.time,
+                                          weekdays: e.weekdays,
+                                          courseIds: e.courseIds,
+                                          courseNames: e.courseNames,
+                                          leadMinutes: e.leadMinutes,
+                                          lagMinutes: e.lagMinutes,
+                                          enabled: value,
+                                        )
+                                      : e)
+                                  .toList();
+                              _persistTasks(next);
+                            },
+                    ),
+                    IconButton(
+                      tooltip: '删除',
+                      onPressed: _busy ? null : () => _deleteTask(task),
+                      icon: const Icon(Icons.delete_outline, size: 20),
+                    ),
+                  ],
+                ),
+                onTap: _busy ? null : () => _editTask(task),
+              ),
+            ],
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Text('最近记录', style: theme.textTheme.titleSmall),
+                const Spacer(),
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          setState(() => _busy = true);
+                          try {
+                            await CloudApi(_config).clearEvents();
+                            await _refreshStatus();
+                          } catch (e) {
+                            if (mounted) setState(() => _error = '$e');
+                          } finally {
+                            if (mounted) setState(() => _busy = false);
+                          }
+                        },
+                  child: const Text('清空'),
+                ),
+              ],
+            ),
+            for (final event in ((_status!['events'] as List?) ?? const []).take(8))
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  '${_formatTime(event['time'])}  ${event['detail'] ?? ''}',
+                  style: theme.textTheme.labelSmall,
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+
+class CloudAccount {
+  CloudAccount({required this.name, required this.domain, required this.enabled});
+
+  final String name;
+  final String domain;
+  final bool enabled;
+}
