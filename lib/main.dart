@@ -6,6 +6,7 @@ import 'core/prefs.dart';
 import 'core/secure_store.dart';
 import 'state/accounts.dart';
 import 'state/ai.dart';
+import 'state/update_service.dart';
 import 'ui/courses_page.dart';
 import 'ui/feed_page.dart';
 import 'ui/profile_page.dart';
@@ -18,6 +19,8 @@ void main() async {
   await AiConfig.initialize();
   await AccountStore.instance.load();
   runApp(const YktApp());
+  // 静默检查更新（不阻塞启动、不弹窗；有新版就在课程首页顶部显示横幅）。
+  UpdateService.instance.startupCheck();
 }
 
 class YktApp extends StatelessWidget {

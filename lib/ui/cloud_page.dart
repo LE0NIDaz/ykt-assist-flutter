@@ -32,14 +32,24 @@ class _CloudPageState extends State<CloudPage> {
   bool _windowEnabled = false;
   String _windowStart = '08:00';
   String _windowEnd = '22:00';
-  bool _timingLoaded = false;
 
-  /// 服务器当前模式：auto / qr / off。
-  String get _mode => (_status?['mode'] ?? (_status?['enabled'] == false ? 'off' : 'auto')).toString();
+  /// 草稿：改动先留在本地，点底部“保存”才一次性提交。
+  String _draftMode = 'auto';
+  final Map<String, bool> _draftAccounts = {};
+  bool _dirty = false;
+
+  String get _mode => _draftMode;
   List<ScheduleTask> _tasks = [];
   List<CloudCheckItem>? _checks;
   Map<String, dynamic>? _status;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    // 进入页面自动拉一次状态（模式、时间表等），免得退出重进后看不到时间表
+    if (_config.configured) _refreshStatus();
+  }
 
   @override
   void dispose() {
@@ -80,6 +90,7 @@ class _CloudPageState extends State<CloudPage> {
         setState(() {
           _checks = items;
           _status = status;
+          if (!_dirty) _applyDraft(status);
         });
       });
 
@@ -141,8 +152,11 @@ class _CloudPageState extends State<CloudPage> {
   }
 
 
-  List<CloudAccount> get _accounts {
-    final raw = _status?['accounts'];
+  List<CloudAccount> get _accounts =>
+      _status == null ? const [] : _accountsFromStatus(_status!);
+
+  List<CloudAccount> _accountsFromStatus(Map<String, dynamic> status) {
+    final raw = status['accounts'];
     if (raw is! List) return const [];
     return raw
         .whereType<Map>()
@@ -165,39 +179,56 @@ class _CloudPageState extends State<CloudPage> {
   }
 
   Future<void> _refreshStatus() async {
-    final status = await CloudApi(_config).status();
-    if (!mounted) return;
-    setState(() {
-      _status = status;
-      if (!_timingLoaded) {
-        _delaySeconds = (status['delaySeconds'] is num) ? (status['delaySeconds'] as num).toInt() : 0;
-        final window = status['window'];
-        if (window is Map) {
-          _windowEnabled = window['enabled'] == true;
-          _windowStart = (window['start'] ?? '08:00').toString();
-          _windowEnd = (window['end'] ?? '22:00').toString();
-        }
-        _timingLoaded = true;
-      }
-      final rawTasks = status['tasks'];
-      if (rawTasks is List) {
-        _tasks = rawTasks
-            .whereType<Map>()
-            .map((e) => ScheduleTask.fromJson(Map<String, dynamic>.from(e)))
-            .toList();
-      }
-    });
+    try {
+      final status = await CloudApi(_config).status();
+      if (!mounted) return;
+      setState(() {
+        _status = status;
+        if (!_dirty) _applyDraft(status);
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    }
   }
 
-  Future<void> _saveTiming() async {
+  void _applyDraft(Map<String, dynamic> status) {
+    final mode = status['mode'];
+    _draftMode = (mode is String && const ['auto', 'qr', 'off'].contains(mode))
+        ? mode
+        : (status['enabled'] == false ? 'off' : 'auto');
+    _delaySeconds = (status['delaySeconds'] is num) ? (status['delaySeconds'] as num).toInt() : 0;
+    final window = status['window'];
+    if (window is Map) {
+      _windowEnabled = window['enabled'] == true;
+      _windowStart = (window['start'] ?? '08:00').toString();
+      _windowEnd = (window['end'] ?? '22:00').toString();
+    }
+    final rawTasks = status['tasks'];
+    _tasks = rawTasks is List
+        ? rawTasks
+            .whereType<Map>()
+            .map((e) => ScheduleTask.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : [];
+    _draftAccounts
+      ..clear()
+      ..addEntries(_accountsFromStatus(status).map((a) => MapEntry(a.name, a.enabled)));
+    _dirty = false;
+  }
+
+  Future<void> _saveAll() async {
     setState(() => _busy = true);
     try {
-      await CloudApi(_config).setTiming(
+      await CloudApi(_config).saveSettings(
+        mode: _draftMode,
+        accounts: Map<String, bool>.from(_draftAccounts),
         delaySeconds: _delaySeconds,
         windowEnabled: _windowEnabled,
         start: _windowStart,
         end: _windowEnd,
+        tasks: _tasks.map((e) => e.toJson()).toList(),
       );
+      _dirty = false;
       await _refreshStatus();
       if (mounted) showMessage(context, '已保存');
     } catch (e) {
@@ -224,23 +255,8 @@ class _CloudPageState extends State<CloudPage> {
       } else {
         _windowEnd = text;
       }
+      _dirty = true;
     });
-    await _saveTiming();
-  }
-
-  Future<void> _persistTasks(List<ScheduleTask> tasks) async {
-    setState(() {
-      _tasks = tasks;
-      _busy = true;
-    });
-    try {
-      await saveTasks(_config, tasks);
-      await _refreshStatus();
-    } catch (e) {
-      if (mounted) setState(() => _error = '$e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
   }
 
   Future<void> _editTask([ScheduleTask? task]) async {
@@ -250,19 +266,22 @@ class _CloudPageState extends State<CloudPage> {
       ),
     );
     if (result == null) return;
-    final next = [..._tasks];
-    final index = next.indexWhere((e) => e.id == result.id);
-    if (index >= 0) {
-      next[index] = result;
-    } else {
-      next.add(result);
-    }
-    await _persistTasks(next);
+    setState(() {
+      final index = _tasks.indexWhere((e) => e.id == result.id);
+      if (index >= 0) {
+        _tasks[index] = result;
+      } else {
+        _tasks.add(result);
+      }
+      _dirty = true;
+    });
   }
 
   Future<void> _deleteTask(ScheduleTask task) async {
-    final next = _tasks.where((e) => e.id != task.id).toList();
-    await _persistTasks(next);
+    setState(() {
+      _tasks = _tasks.where((e) => e.id != task.id).toList();
+      _dirty = true;
+    });
   }
 
   String get _delayLabel {
@@ -314,6 +333,18 @@ class _CloudPageState extends State<CloudPage> {
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(title: const Text('云端签到')),
+      bottomNavigationBar: _status == null
+          ? null
+          : SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: FilledButton.icon(
+                  onPressed: _busy || !_dirty ? null : _saveAll,
+                  icon: const Icon(Icons.save_outlined),
+                  label: Text(_dirty ? '保存设置' : '设置已保存'),
+                ),
+              ),
+            ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -420,7 +451,7 @@ class _CloudPageState extends State<CloudPage> {
                   case 'off':
                     return '已关闭：服务器不做任何签到，已上传的凭据仍保留。';
                   default:
-                    return '自动检测：服务器每分钟检查一次课程，发现开课就按延时/时间表签到（动态二维码课堂会被拒绝）。';
+                    return '自动检测：服务器在关键时段数秒检查一次（其余时间约 15~60 秒），发现开课就按延时/时间表签到（动态二维码课堂会被拒绝）。';
                 }
               })(),
               style: theme.textTheme.bodySmall,
@@ -439,20 +470,10 @@ class _CloudPageState extends State<CloudPage> {
                     selected: _mode == entry.$1,
                     onSelected: _busy
                         ? null
-                        : (_) async {
-                            setState(() {
-                              _busy = true;
-                              _status = {..._status!, 'mode': entry.$1, 'enabled': entry.$1 != 'off'};
-                            });
-                            try {
-                              await CloudApi(_config).setMode(entry.$1);
-                              await _refreshStatus();
-                            } catch (e) {
-                              if (mounted) setState(() => _error = '$e');
-                            } finally {
-                              if (mounted) setState(() => _busy = false);
-                            }
-                          },
+                        : (_) => setState(() {
+                              _draftMode = entry.$1;
+                              _dirty = true;
+                            }),
                   ),
               ],
             ),
@@ -471,21 +492,13 @@ class _CloudPageState extends State<CloudPage> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Switch(
-                      value: account.enabled,
+                      value: _draftAccounts[account.name] ?? account.enabled,
                       onChanged: _busy
                           ? null
-                          : (value) async {
-                              setState(() => _busy = true);
-                              try {
-                                await CloudApi(_config)
-                                    .setEnabled(enabled: true, account: account.name, accountEnabled: value);
-                                await _refreshStatus();
-                              } catch (e) {
-                                if (mounted) setState(() => _error = '$e');
-                              } finally {
-                                if (mounted) setState(() => _busy = false);
-                              }
-                            },
+                          : (value) => setState(() {
+                                _draftAccounts[account.name] = value;
+                                _dirty = true;
+                              }),
                     ),
                     IconButton(
                       tooltip: '删除这个账号的凭据',
@@ -531,7 +544,7 @@ class _CloudPageState extends State<CloudPage> {
             const SizedBox(height: 4),
             Text(
               '发现开课后等一会儿再签，避免"秒签"太显眼。'
-              '服务器每分钟检查一次，所以实际延时会有 1 分钟左右的误差。',
+              '服务器在关键时段几秒就会检查一次（其余时间约 15~60 秒），实际延时接近设定值。',
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: 8),
@@ -544,7 +557,7 @@ class _CloudPageState extends State<CloudPage> {
               onChanged: _busy
                   ? null
                   : (value) => setState(() => _delaySeconds = (value / 30).round() * 30),
-              onChangeEnd: (_) => _saveTiming(),
+              onChangeEnd: (_) => setState(() => _dirty = true),
             ),
             Wrap(
               spacing: 8,
@@ -555,10 +568,10 @@ class _CloudPageState extends State<CloudPage> {
                     selected: _delaySeconds == preset,
                     onSelected: _busy
                         ? null
-                        : (_) {
-                            setState(() => _delaySeconds = preset);
-                            _saveTiming();
-                          },
+                        : (_) => setState(() {
+                            _delaySeconds = preset;
+                            _dirty = true;
+                          }),
                   ),
               ],
             ),
@@ -568,10 +581,10 @@ class _CloudPageState extends State<CloudPage> {
               value: _windowEnabled,
               onChanged: _busy
                   ? null
-                  : (value) async {
-                      setState(() => _windowEnabled = value);
-                      await _saveTiming();
-                    },
+                  : (value) => setState(() {
+                        _windowEnabled = value;
+                        _dirty = true;
+                      }),
               title: const Text('只在指定时段签到'),
               subtitle: Text(
                 _windowEnabled ? '$_windowStart - $_windowEnd 之外不签到' : '全天都可以签',
@@ -629,23 +642,10 @@ class _CloudPageState extends State<CloudPage> {
                       value: task.enabled,
                       onChanged: _busy
                           ? null
-                          : (value) {
-                              final next = _tasks
-                                  .map((e) => e.id == task.id
-                                      ? ScheduleTask(
-                                          id: e.id,
-                                          time: e.time,
-                                          weekdays: e.weekdays,
-                                          courseIds: e.courseIds,
-                                          courseNames: e.courseNames,
-                                          leadMinutes: e.leadMinutes,
-                                          lagMinutes: e.lagMinutes,
-                                          enabled: value,
-                                        )
-                                      : e)
-                                  .toList();
-                              _persistTasks(next);
-                            },
+                          : (value) => setState(() {
+                                task.enabled = value;
+                                _dirty = true;
+                              }),
                     ),
                     IconButton(
                       tooltip: '删除',

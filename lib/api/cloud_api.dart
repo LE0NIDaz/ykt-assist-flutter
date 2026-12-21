@@ -128,6 +128,25 @@ class CloudApi {
     await _post('/api/settings', {'tasks': tasks});
   }
 
+  /// 一次提交整份云端设置（“保存”按钮）：模式、账号开关、延时、时段、时间表。
+  Future<void> saveSettings({
+    required String mode,
+    required Map<String, bool> accounts,
+    required int delaySeconds,
+    required bool windowEnabled,
+    required String start,
+    required String end,
+    required List<Map<String, dynamic>> tasks,
+  }) async {
+    await _post('/api/settings', {
+      'mode': mode,
+      'accounts': accounts,
+      'delaySeconds': delaySeconds,
+      'window': {'enabled': windowEnabled, 'start': start, 'end': end},
+      'tasks': tasks,
+    });
+  }
+
   /// 清空服务端的事件记录。
   Future<void> clearEvents() => _post('/api/events/clear', {});
 

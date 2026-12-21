@@ -31,10 +31,44 @@ class MainActivity : FlutterActivity() {
                 }
             }
         // 导出到系统相册 / 下载目录（MediaStore），相册和文件管理器都能看到。
+        // saveApk 额外返回 content URI，供安装器使用。
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ykt/storage")
             .setMethodCallHandler { call, result ->
                 val method = call.method
-                if (method != "saveImage" && method != "saveFile") {
+                if (method == "installApk") {
+                    val uri = call.argument<String>("uri")
+                    if (uri == null) {
+                        result.error("bad_args", "缺少 uri", null)
+                        return@setMethodCallHandler
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        !packageManager.canRequestPackageInstalls()
+                    ) {
+                        try {
+                            startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName"),
+                                )
+                            )
+                        } catch (_: Exception) {
+                        }
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(Uri.parse(uri), "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("install_failed", e.message ?: "无法启动安装", null)
+                    }
+                    return@setMethodCallHandler
+                }
+                if (method != "saveImage" && method != "saveFile" && method != "saveApk") {
                     result.notImplemented()
                     return@setMethodCallHandler
                 }
@@ -44,15 +78,26 @@ class MainActivity : FlutterActivity() {
                     result.error("bad_args", "缺少 bytes 或 name", null)
                     return@setMethodCallHandler
                 }
-                val mime = call.argument<String>("mime") ?: "application/octet-stream"
+                val mime = call.argument<String>("mime") ?: if (method == "saveApk") {
+                    "application/vnd.android.package-archive"
+                } else {
+                    "application/octet-stream"
+                }
                 Thread {
                     try {
-                        val path = if (method == "saveImage") {
-                            MediaStoreSaver.saveImage(this, bytes, name, mime)
+                        if (method == "saveApk") {
+                            val saved = MediaStoreSaver.saveApk(this, bytes, name, mime)
+                            runOnUiThread {
+                                result.success(mapOf("path" to saved.path, "uri" to saved.uri))
+                            }
                         } else {
-                            MediaStoreSaver.saveFile(this, bytes, name, mime)
+                            val path = if (method == "saveImage") {
+                                MediaStoreSaver.saveImage(this, bytes, name, mime)
+                            } else {
+                                MediaStoreSaver.saveFile(this, bytes, name, mime)
+                            }
+                            runOnUiThread { result.success(path) }
                         }
-                        runOnUiThread { result.success(path) }
                     } catch (e: Exception) {
                         Log.w(TAG, "导出到公共目录失败：${e.message}")
                         runOnUiThread { result.error("save_failed", e.message ?: "保存失败", null) }

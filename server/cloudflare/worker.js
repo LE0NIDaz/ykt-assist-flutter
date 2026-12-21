@@ -313,71 +313,68 @@ async function verifyQrTicket(account, qrContent) {
 async function signAllWithQr(env, qrContent) {
   const settings = await readSettings(env);
   const accounts = await readAccounts(env);
-  const results = [];
 
-  for (const account of accounts) {
-    if (settings.accounts[account.name] === false) {
-      results.push({ name: account.name, ok: false, detail: '已关闭该账号' });
-      continue;
-    }
-    try {
-      if (isDynamicQrUrl(qrContent)) {
-        const direct = await fetchDynamicQrUrl(account, qrContent);
-        if (direct.ok) {
-          results.push({
+  // 账号之间并发：每个账号用自己的会话；单个账号失败不影响其它账号。
+  const results = await Promise.all(
+    accounts.map(async (account) => {
+      if (settings.accounts[account.name] === false) {
+        return { name: account.name, ok: false, detail: '已关闭该账号' };
+      }
+      try {
+        if (isDynamicQrUrl(qrContent)) {
+          const direct = await fetchDynamicQrUrl(account, qrContent);
+          if (direct.ok) {
+            return {
+              name: account.name,
+              ok: true,
+              detail: `直接打卡成功（HTTP ${direct.status}）`,
+            };
+          }
+          return {
             name: account.name,
-            ok: true,
-            detail: `直接打卡成功（HTTP ${direct.status}）`,
-          });
-          continue;
+            ok: false,
+            detail: `直连失败：HTTP ${direct.status} code=${direct.code} ${direct.msg} ${direct.body}`.slice(0, 200),
+          };
         }
-        results.push({
-          name: account.name,
-          ok: false,
-          detail: `直连失败：HTTP ${direct.status} code=${direct.code} ${direct.msg} ${direct.body}`.slice(0, 200),
-        });
-        continue;
-      }
-      let scanned = await scanLessonByQr(account, qrContent);
-      if (!scanned.ok) {
-        // 签到码可能解析不出课堂号：改用"正在上课"的第一节
-        const listing = await lessonsOn(account.domain || DEFAULT_DOMAIN, account);
-        const first = listing.lessons && listing.lessons[0];
-        if (first && first.lessonId) {
-          scanned = { ok: true, lessonId: first.lessonId, code: 0, msg: '用当前课堂兜底' };
+        let scanned = await scanLessonByQr(account, qrContent);
+        if (!scanned.ok) {
+          // 签到码可能解析不出课堂号：改用"正在上课"的第一节
+          const listing = await lessonsOn(account.domain || DEFAULT_DOMAIN, account);
+          const first = listing.lessons && listing.lessons[0];
+          if (first && first.lessonId) {
+            scanned = { ok: true, lessonId: first.lessonId, code: 0, msg: '用当前课堂兜底' };
+          }
         }
-      }
-      if (!scanned.ok) {
-        results.push({
+        if (!scanned.ok) {
+          return {
+            name: account.name,
+            ok: false,
+            detail: `解析二维码失败：code=${scanned.code} ${scanned.msg}`,
+          };
+        }
+        const verified = await verifyQrTicket(account, qrContent);
+        if (!verified.ok) {
+          return {
+            name: account.name,
+            ok: false,
+            detail: `换票失败：code=${verified.code} ${verified.msg}`,
+          };
+        }
+        const result = await doCheckin(
+          { ...account, bearer: account.bearer },
+          scanned.lessonId,
+          verified.ticket,
+        );
+        return {
           name: account.name,
-          ok: false,
-          detail: `解析二维码失败：code=${scanned.code} ${scanned.msg}`,
-        });
-        continue;
+          ok: result.ok,
+          detail: result.ok ? `已签到 课堂 ${scanned.lessonId}` : result.detail,
+        };
+      } catch (e) {
+        return { name: account.name, ok: false, detail: String(e) };
       }
-      const verified = await verifyQrTicket(account, qrContent);
-      if (!verified.ok) {
-        results.push({
-          name: account.name,
-          ok: false,
-          detail: `换票失败：code=${verified.code} ${verified.msg}`,
-        });
-        continue;
-      }
-      const result = await doCheckin(
-        { ...account, bearer: account.bearer },
-        scanned.lessonId,
-        verified.ticket,
-      );
-      results.push({
-        name: account.name,
-        ok: result.ok,
-        detail: result.ok ? `已签到 课堂 ${scanned.lessonId}` : result.detail,
-      });
-    } catch (e) {
-      results.push({ name: account.name, ok: false, detail: String(e) });
-    }
-  }
+    }),
+  );
 
   const summary = results.map((r) => `${r.name}: ${r.ok ? '成功' : r.detail}`).join('；');
   await record(env, `二维码签到：${summary}`.slice(0, 180));
@@ -389,120 +386,9 @@ async function signAllWithQr(env, qrContent) {
 
 
 
-// 临时探测：给别的站点（荷塘/黄河/标准）用，看接口是否同一套。
-async function otherProbe(env, accountName, lessonId, qrContent, inviteCode) {
-  const accounts = await readAccounts(env);
-  const account = accountName ? accounts.find((a) => a.name === accountName) || accounts[0] : accounts[0];
-  if (!account) return { error: '没有账号' };
-  const host = account.domain || DEFAULT_DOMAIN;
-  const out = { account: account.name, host, steps: [] };
-  const listing = await lessonsOn(host, account);
-  out.onLesson = { error: listing.error, lessons: (listing.lessons || []).slice(0, 5) };
-  if (!lessonId) lessonId = (listing.lessons && listing.lessons[0] && listing.lessons[0].lessonId) || '';
-  out.lessonId = lessonId;
-  if (!lessonId) return out;
-
-  const post = async (path, body, extra) => {
-    const res = await fetch(`https://${host}${path}`, {
-      method: 'POST',
-      headers: { ...headers(account.cookie, host), ...(extra || {}) },
-      body: JSON.stringify(body),
-    });
-    const text = await res.text();
-    let code = null;
-    let msg = '';
-    try { const j = JSON.parse(text); code = j.code ?? null; msg = j.msg || ''; } catch {}
-    return { status: res.status, code, msg, body: text.slice(0, 200) };
-  };
-
-  for (const [label, path, body, extra] of [
-    ['checkin s91+join', '/api/v3/lesson/checkin', { source: 91, lessonId, joinIfNotIn: true }],
-    ['checkin s5', '/api/v3/lesson/checkin', { source: 5, lessonId }],
-    ['checkin s1', '/api/v3/lesson/checkin', { source: 1, lessonId }],
-  ]) {
-    try { out.steps.push({ label, ...(await post(path, body, extra)) }); }
-    catch (e) { out.steps.push({ label, error: String(e) }); }
-  }
-  if (inviteCode) {
-    for (const [label, path, body] of [
-      ['notkn/checkin invite(5位)', '/api/v3/lesson/notkn/checkin', { source: 14, inviteCode }],
-      ['web_check_in invite', '/api/lesson/web_check_in', { invite_code: inviteCode, source: 14 }],
-      ['web_check_in invite+lesson', '/api/lesson/web_check_in', { invite_code: inviteCode, source: 14, lessonId }],
-    ]) {
-      try {
-        const extra = { 'X-CSRFToken': csrfFromCookie(account.cookie || ''), Referer: `https://${host}/`, Origin: `https://${host}` };
-        out.steps.push({ label, ...(await post(path, body, extra)) });
-      } catch (e) { out.steps.push({ label, error: String(e) }); }
-    }
-  }
-  if (qrContent) {
-    try { out.steps.push({ label: 'app/scan', ...(await post('/api/v3/app/scan', { url: qrContent })) }); }
-    catch (e) { out.steps.push({ label: 'app/scan', error: String(e) }); }
-    try { out.steps.push({ label: 'qr-code/verify', ...(await post('/api/v3/app/qr-code/verify', { qrContent, qrTime: Date.now() }, { 'X-App-Flow': 'v3' })) }); }
-    catch (e) { out.steps.push({ label: 'qr-code/verify', error: String(e) }); }
-  }
-  return out;
-}
 
 
-// 临时：教师视角探测“当前动态二维码”相关接口（GET/POST 各试一次）。
-async function qrProbe(env, accountName, lessonId) {
-  const accounts = await readAccounts(env);
-  const account = accountName ? accounts.find((a) => a.name === accountName) || accounts[0] : accounts[0];
-  if (!account) return { error: '没有账号' };
-  const host = account.domain || DEFAULT_DOMAIN;
-  const out = { account: account.name, lessonId, steps: [] };
-  const paths = [
-    '/api/v3/lesson/checkin/dynamic-qr-code/current',
-    '/api/v3/lesson/checkin/dynamic-qr-code',
-    '/api/v3/lesson/checkin/dynamic-qr',
-    '/api/v3/lesson/checkin/dynamic',
-    '/api/v3/lesson/checkin/current',
-    '/api/v3/lesson/checkin/latest',
-    '/api/v3/lesson/checkin/active',
-  ];
-  for (const path of paths) {
-    for (const method of ['GET', 'POST']) {
-      const url = `https://${host}${path}?lessonId=${encodeURIComponent(lessonId || '')}`;
-      try {
-        const res = await fetch(url, {
-          method,
-          headers: { ...headers(account.cookie, host), ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
-          body: method === 'POST' ? JSON.stringify({ lessonId }) : undefined,
-        });
-        const text = await res.text();
-        out.steps.push({ path, method, status: res.status, body: text.slice(0, 160) });
-      } catch (e) {
-        out.steps.push({ path, method, error: String(e) });
-      }
-    }
-  }
-  return out;
-}
 
-
-// 临时：按教师桌面端真实接口探测动态二维码。
-async function teacherQrProbe(env, accountName, lessonId, classroomId) {
-  const accounts = await readAccounts(env);
-  const account = accountName ? accounts.find((a) => a.name === accountName) || accounts[0] : accounts[0];
-  if (!account) return { error: '没有账号' };
-  const host = account.domain || DEFAULT_DOMAIN;
-  const out = { account: account.name, host, results: [] };
-  const get = async (label, path) => {
-    try {
-      const res = await fetch(`https://${host}${path}`, { headers: headers(account.cookie, host) });
-      const text = await res.text();
-      out.results.push({ label, status: res.status, body: text.slice(0, 400) });
-    } catch (e) {
-      out.results.push({ label, error: String(e) });
-    }
-  };
-  await get('lesson basic-info', `/api/v3/lesson/basic-info?lesson_id=${encodeURIComponent(lessonId)}`);
-  await get('classroom basic-info', `/api/v3/classroom/basic-info?classroom_id=${encodeURIComponent(classroomId)}`);
-  await get('fetch-dynamic-invitation', '/api/v3/lesson/fetch-dynamic-invitation?v=2');
-  await get('get-invitation', '/api/v3/lesson/get-invitation');
-  return out;
-}
 
 async function record(env, detail) {
   const raw = await env.YKT_KV.get('events');
@@ -521,6 +407,29 @@ async function record(env, detail) {
   }
   events.unshift({ time: new Date().toISOString(), detail });
   await env.YKT_KV.put('events', JSON.stringify(events.slice(0, 20)));
+}
+
+async function recordMany(env, details) {
+  const list = (details || []).filter(Boolean);
+  if (!list.length) return;
+  const raw = await env.YKT_KV.get('events');
+  let events = [];
+  try {
+    events = raw ? JSON.parse(raw) : [];
+  } catch {
+    events = [];
+  }
+  let changed = false;
+  for (const detail of list) {
+    const top = events[0];
+    if (top && top.detail === detail) {
+      const age = Date.now() - Date.parse(top.time || 0);
+      if (Number.isFinite(age) && age < 30 * 60 * 1000) continue;
+    }
+    events.unshift({ time: new Date().toISOString(), detail });
+    changed = true;
+  }
+  if (changed) await env.YKT_KV.put('events', JSON.stringify(events.slice(0, 20)));
 }
 
 // ---------------------------------------------------------------- 雨课堂
@@ -663,6 +572,7 @@ async function pollAll(env) {
   const accounts = await readAccounts(env);
   let signedCount = 0;
   const failures = [];
+  const events = [];
   const nowMs = Date.now();
 
   const task = activeTask(settings, nowMs);
@@ -673,72 +583,82 @@ async function pollAll(env) {
     ? new Set(task.courseIds.map(String))
     : null;
 
-  for (const account of accounts) {
-    if (settings.accounts[account.name] === false) continue;
-    const { lessons, error } = await activeLessons(account);
-    if (error) {
-      failures.push(`${account.name}: ${error}`);
-      continue;
-    }
-    if (!lessons.length) continue;
-
-    const signed = await signedSet(env, account.name);
-    const skipped = await skippedSet(env, account.name);
-    const signedBefore = signed.size;
-    const skippedBefore = skipped.size;
-    for (const lesson of lessons) {
-      const lessonId = String(lesson.lessonId || lesson.id || '');
-      if (!lessonId || signed.has(lessonId)) continue;
-      if (wantedCourseIds) {
-        const courseId = String(lesson.courseId || lesson.classroomId || '');
-        if (!wantedCourseIds.has(courseId)) continue;
+  // 账号之间并发：每个账号用自己名字命名的 KV key（signed:/skipped:/pending:），互不干扰。
+  const accountResults = await Promise.all(
+    accounts.map(async (account) => {
+      const accountEvents = [];
+      let accountSigned = 0;
+      if (settings.accounts[account.name] === false) return { accountSigned, accountEvents };
+      const { lessons, error } = await activeLessons(account);
+      if (error) {
+        failures.push(`${account.name}: ${error}`);
+        return { accountSigned, accountEvents };
       }
+      if (!lessons.length) return { accountSigned, accountEvents };
 
-      // 延时：先记下"第一次发现"的时间，等够 delaySeconds 再签
-      if (settings.delaySeconds > 0) {
-        const pendingKey = `pending:${account.name}:${lessonId}`;
-        const firstSeen = Number(await env.YKT_KV.get(pendingKey)) || 0;
-        if (!firstSeen) {
-          await env.YKT_KV.put(pendingKey, String(nowMs), { expirationTtl: 7200 });
-          await record(
-            env,
-            `${account.name} 发现课堂 ${lesson.courseName || lessonId}，${settings.delaySeconds} 秒后签到`,
+      const signed = await signedSet(env, account.name);
+      const skipped = await skippedSet(env, account.name);
+      const signedBefore = signed.size;
+      const skippedBefore = skipped.size;
+      for (const lesson of lessons) {
+        const lessonId = String(lesson.lessonId || lesson.id || '');
+        if (!lessonId || signed.has(lessonId)) continue;
+        if (wantedCourseIds) {
+          const courseId = String(lesson.courseId || lesson.classroomId || '');
+          if (!wantedCourseIds.has(courseId)) continue;
+        }
+
+        // 延时：先记下"第一次发现"的时间，等够 delaySeconds 再签
+        if (settings.delaySeconds > 0) {
+          const pendingKey = `pending:${account.name}:${lessonId}`;
+          const firstSeen = Number(await env.YKT_KV.get(pendingKey)) || 0;
+          if (!firstSeen) {
+            await env.YKT_KV.put(pendingKey, String(nowMs), { expirationTtl: 7200 });
+            accountEvents.push(
+              `${account.name} 发现课堂 ${lesson.courseName || lessonId}，${settings.delaySeconds} 秒后签到`,
+            );
+            continue;
+          }
+          if (nowMs - firstSeen < settings.delaySeconds * 1000) continue;
+        }
+
+        if (skipped.has(lessonId)) continue;
+
+        console.log(`[poll] account=${account.name} lesson=${lessonId} host=${account.domain || '?'} 尝试签到`);
+        const result = await doCheckin(account, lessonId);
+        if (settings.delaySeconds > 0) {
+          await env.YKT_KV.delete(`pending:${account.name}:${lessonId}`);
+        }
+        if (result.code === 50070) {
+          // 动态二维码签到：服务端拿不到码，重试没有意义
+          skipped.add(lessonId);
+          accountEvents.push(
+            `${account.name} ${lesson.courseName || lessonId} 需要扫码签到，服务器无法自动完成`,
           );
           continue;
         }
-        if (nowMs - firstSeen < settings.delaySeconds * 1000) continue;
+        if (result.ok) {
+          signed.add(lessonId);
+          accountSigned += 1;
+          accountEvents.push(`${account.name} 已签到 ${lesson.courseName || lessonId}`);
+        } else {
+          failures.push(`${account.name} 签到失败: ${result.detail}`);
+        }
       }
+      // KV 免费额度每天只有 1000 次写：没变化就不写
+      if (signed.size !== signedBefore) await saveSigned(env, account.name, signed);
+      if (skipped.size !== skippedBefore) await saveSkipped(env, account.name, skipped);
+      return { accountSigned, accountEvents };
+    }),
+  );
 
-      if (skipped.has(lessonId)) continue;
-
-      console.log(`[poll] account=${account.name} lesson=${lessonId} host=${account.domain || '?'} 尝试签到`);
-      const result = await doCheckin(account, lessonId);
-      if (settings.delaySeconds > 0) {
-        await env.YKT_KV.delete(`pending:${account.name}:${lessonId}`);
-      }
-      if (result.code === 50070) {
-        // 动态二维码签到：服务端拿不到码，重试没有意义
-        skipped.add(lessonId);
-        await record(
-          env,
-          `${account.name} ${lesson.courseName || lessonId} 需要扫码签到，服务器无法自动完成`,
-        );
-        continue;
-      }
-      if (result.ok) {
-        signed.add(lessonId);
-        signedCount += 1;
-        await record(env, `${account.name} 已签到 ${lesson.courseName || lessonId}`);
-      } else {
-        failures.push(`${account.name} 签到失败: ${result.detail}`);
-      }
-    }
-    // KV 免费额度每天只有 1000 次写：没变化就不写
-    if (signed.size !== signedBefore) await saveSigned(env, account.name, signed);
-    if (skipped.size !== skippedBefore) await saveSkipped(env, account.name, skipped);
+  for (const r of accountResults) {
+    signedCount += r.accountSigned;
+    events.push(...r.accountEvents);
   }
-
-  if (failures.length) await record(env, failures.slice(0, 3).join('；'));
+  if (failures.length) events.push(failures.slice(0, 3).join('；'));
+  // 并发期间先把事件收齐，最后一次性写入，避免 KV 读改写互相覆盖。
+  if (events.length) await recordMany(env, events);
   // 探测到正确站点后回写，避免每次轮询都重新试一遍
   if (accounts.some((a) => a.discovered)) {
     await writeAccounts(env, accounts);
@@ -746,8 +666,69 @@ async function pollAll(env) {
   }
   return { signedCount, failures };
 }
-
 // ---------------------------------------------------------------- 路由
+
+// ---- 加速轮询：Durable Object 闹钟 ----
+// 有「签到时间表」时，只在每个任务命中窗口内（time±lead/lag）每 10 秒轮询一次；
+// 没配时间表时在时段内 15 秒一次；窗口外/非 auto 退回 60 秒。
+export class FastPoll {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+  }
+
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === '/kick') {
+      await this.ensureAlarm();
+      return new Response('ok');
+    }
+    if (path === '/status') {
+      const lastPoll = (await this.state.storage.get('lastPoll')) || 0;
+      const alarm = await this.state.storage.getAlarm();
+      return new Response(JSON.stringify({ lastPoll, alarm }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('not found', { status: 404 });
+  }
+
+  async ensureAlarm() {
+    const cur = await this.state.storage.getAlarm();
+    if (cur === null) await this.state.storage.setAlarm(Date.now() + 500);
+  }
+
+  async alarm() {
+    try {
+      await pollAll(this.env);
+    } catch (e) {
+      console.log('fast poll error', String(e));
+    }
+    const settings = await readSettings(this.env);
+    const now = Date.now();
+    let delay = 60000;
+    if (settings.mode === 'auto' && inWindow(settings)) {
+      if (Array.isArray(settings.tasks) && settings.tasks.length) {
+        const task = activeTask(settings, now);
+        delay = task && !task.__none ? 2000 : 60000;
+      } else {
+        delay = 15000;
+      }
+    }
+    await this.state.storage.put('lastPoll', now);
+    await this.state.storage.setAlarm(Date.now() + delay);
+  }
+}
+
+async function kickFast(env) {
+  if (!env || !env.FAST_POLL) return;
+  try {
+    const stub = env.FAST_POLL.get(env.FAST_POLL.idFromName('global'));
+    await stub.fetch('https://fast.kick/kick');
+  } catch (e) {
+    console.log('kickFast error', String(e));
+  }
+}
 
 export default {
   async fetch(request, env) {
@@ -758,23 +739,8 @@ export default {
     }
 
 
-    if (url.pathname === '/api/other-probe' && request.method === 'POST') {
-      let body = {};
-      try { body = await request.json(); } catch {}
-      return json(await otherProbe(env, body.account || '', body.lessonId || '', body.qrContent || '', body.inviteCode || ''));
-    }
 
-    if (url.pathname === '/api/qr-probe' && request.method === 'POST') {
-      let body = {};
-      try { body = await request.json(); } catch {}
-      return json(await qrProbe(env, body.account || '', body.lessonId || ''));
-    }
 
-    if (url.pathname === '/api/teacher-qr-probe' && request.method === 'POST') {
-      let body = {};
-      try { body = await request.json(); } catch {}
-      return json(await teacherQrProbe(env, body.account || '', body.lessonId || '', body.classroomId || ''));
-    }
 
     if (url.pathname === '/api/status') {
       const accounts = await readAccounts(env);
@@ -785,12 +751,23 @@ export default {
         events = [];
       }
       const settings = await readSettings(env);
+      let fast = null;
+      if (env.FAST_POLL) {
+        try {
+          const stub = env.FAST_POLL.get(env.FAST_POLL.idFromName('global'));
+          const res = await stub.fetch('https://fast.kick/status');
+          fast = await res.json();
+        } catch (e) {
+          fast = { error: String(e) };
+        }
+      }
       return json({
         ok: true,
         running: settings.enabled,
         enabled: settings.enabled,
         mode: settings.mode,
-        build: 'v6-schedule',
+        build: 'v10-concurrent',
+        fast,
         tasks: settings.tasks,
         delaySeconds: settings.delaySeconds,
         window: settings.window,
@@ -923,7 +900,14 @@ export default {
       if (body.account && body.account.name) {
         settings.accounts[body.account.name] = body.account.enabled !== false;
       }
+      // 客户端“保存”按钮一次性提交多个账号开关
+      if (body.accounts && typeof body.accounts === 'object' && !Array.isArray(body.accounts)) {
+        for (const [name, enabled] of Object.entries(body.accounts)) {
+          settings.accounts[name] = enabled !== false;
+        }
+      }
       await writeSettings(env, settings);
+      await kickFast(env);
       await record(
         env,
         `设置已更新：模式=${{ auto: '自动检测', qr: '扫码同步', off: '已关闭' }[settings.mode]}` +
@@ -979,6 +963,14 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(pollAll(env));
+    ctx.waitUntil(
+      (async () => {
+        if (env.FAST_POLL) {
+          await kickFast(env);
+          return;
+        }
+        await pollAll(env);
+      })(),
+    );
   },
 };

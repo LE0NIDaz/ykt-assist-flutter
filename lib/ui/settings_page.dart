@@ -17,6 +17,7 @@ import '../state/sync.dart';
 import 'cloud_page.dart';
 import 'diagnostics_page.dart';
 import 'self_check_page.dart';
+import 'update_ui.dart';
 import 'widgets.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -420,6 +421,12 @@ class _SettingsPageState extends State<SettingsPage> {
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const SelfCheckPage()),
             ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.system_update_alt),
+            title: const Text('检查更新'),
+            subtitle: const Text('从 GitHub 检查是否有新版本'),
+            onTap: () => checkUpdatesManually(context),
           ),
           ListTile(
             leading: const Icon(Icons.bug_report_outlined),

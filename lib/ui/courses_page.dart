@@ -19,6 +19,7 @@ import '../state/sync.dart';
 import 'classroom_page.dart';
 import 'login_page.dart';
 import 'scan_page.dart';
+import 'update_ui.dart';
 import 'widgets.dart';
 
 class CoursesPage extends StatefulWidget {
@@ -487,6 +488,7 @@ class _CoursesPageState extends State<CoursesPage> {
         child: ListView(
           padding: const EdgeInsets.only(bottom: 96),
           children: [
+            const UpdateBanner(),
             if (_sessionExpired)
               Container(
                 margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
