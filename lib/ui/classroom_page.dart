@@ -16,9 +16,12 @@ import 'quiz_panel.dart';
 import 'slide_viewer_page.dart';
 
 class ClassroomPage extends StatefulWidget {
-  const ClassroomPage({super.key, required this.credential});
+  const ClassroomPage({super.key, required this.credential, this.autoExitOnFinish = false});
 
   final ClassroomCredential credential;
+
+  /// 自动进班打开的页面：检测到课堂结束后自动退回首页，继续等下一节。
+  final bool autoExitOnFinish;
 
   @override
   State<ClassroomPage> createState() => _ClassroomPageState();
@@ -45,6 +48,9 @@ class _ClassroomPageState extends State<ClassroomPage> with WidgetsBindingObserv
 
   /// 程序自己翻页期间，不要把 PageView 的回调当成用户操作。
   bool _suppressPageChange = false;
+
+  /// 自动进班的页面已经因下课退出过（避免重复 pop）。
+  bool _autoExited = false;
 
   @override
   void initState() {
@@ -101,6 +107,15 @@ class _ClassroomPageState extends State<ClassroomPage> with WidgetsBindingObserv
     _syncFollow();
     final controller = _controller;
     if (controller == null) return;
+    if (widget.autoExitOnFinish && controller.lessonFinished && !_autoExited) {
+      _autoExited = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        // 回到首页（同时关掉课堂上的弹窗/子页面），自动入课的定时器会继续等下一节。
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      });
+      return;
+    }
     // 课件就绪时，PageView 还停在初始页，需要对齐到"我在第几页"。
     if (!_initialJumpDone && controller.presentationSettled) {
       _initialJumpDone = true;

@@ -90,7 +90,7 @@ class _CoursesPageState extends State<CoursesPage> {
       _autoEntering = true;
       _autoEnteredLesson = target.lessonId;
       Log.i('自动入课：发现课堂 ${target.lessonId}，正在进入');
-      await _enterLesson(target.lessonId, fromServer: true);
+      await _enterLesson(target.lessonId, fromServer: true, autoEntered: true);
       if (mounted) Log.i('自动入课：已进入 ${target.lessonId}');
     } catch (e) {
       Log.w('自动入课检查失败：$e');
@@ -156,12 +156,13 @@ class _CoursesPageState extends State<CoursesPage> {
     if (mounted) _load();
   }
 
-  /// 入课：有本机凭证直接进；没有则先确认再签到。
+  /// 入课：有本机凭证直接进；没有就直接签到（不再弹确认框，免得妨碍自动进班）。
   Future<void> _enterLesson(
     String lessonId, {
     String? courseName,
     bool fromServer = false,
     String? qrContent,
+    bool autoEntered = false,
   }) async {
     final user = _user;
     if (user == null) {
@@ -174,28 +175,15 @@ class _CoursesPageState extends State<CoursesPage> {
       return;
     }
     final existing = await CredentialStore.get(user.server, user.uid, lessonId);
+    if (!mounted) return;
     if (existing == null) {
-      if (!mounted) return;
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('未找到课堂凭证'),
-          content: Text('本机没有课堂 $lessonId 的凭证。是否签到并进入课堂？'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('签到并进入')),
-          ],
-        ),
-      );
-      if (confirmed != true) return;
-      await _checkin(lessonId, courseName: courseName, qrContent: qrContent);
+      await _checkin(lessonId, courseName: courseName, qrContent: qrContent, autoEntered: autoEntered);
       return;
     }
-    if (!mounted) return;
-    _openClassroom(existing);
+    _openClassroom(existing, autoEntered: autoEntered);
   }
 
-  Future<void> _checkin(String lessonId, {String? courseName, String? qrContent}) async {
+  Future<void> _checkin(String lessonId, {String? courseName, String? qrContent, bool autoEntered = false}) async {
     final user = _user;
     if (user == null) return;
     setState(() => _loading = true);
@@ -230,7 +218,7 @@ class _CoursesPageState extends State<CoursesPage> {
           );
           await CredentialStore.save(credential);
           if (!mounted) return;
-          _openClassroom(credential);
+          _openClassroom(credential, autoEntered: autoEntered);
           return;
         } catch (e) {
           Log.w('二维码换票失败，退回普通入课：$e');
@@ -264,7 +252,7 @@ class _CoursesPageState extends State<CoursesPage> {
       setState(() => _loading = false);
       await _runSyncCheckin(user, lessonId, courseName);
       if (!mounted) return;
-      _openClassroom(credential);
+      _openClassroom(credential, autoEntered: autoEntered);
     } catch (e) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -338,10 +326,10 @@ class _CoursesPageState extends State<CoursesPage> {
     );
   }
 
-  void _openClassroom(ClassroomCredential credential) {
+  void _openClassroom(ClassroomCredential credential, {bool autoEntered = false}) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => ClassroomPage(credential: credential),
+        builder: (_) => ClassroomPage(credential: credential, autoExitOnFinish: autoEntered),
       ),
     );
   }
