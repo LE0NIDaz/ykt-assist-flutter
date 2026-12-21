@@ -154,32 +154,42 @@ Future<void> showUpdateDialog(BuildContext context, UpdateInfo info) {
 }
 
 Future<void> checkUpdatesManually(BuildContext context) async {
+  BuildContext? loadingContext;
   showDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => const AlertDialog(
-      content: Row(
-        children: [
-          SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.5)),
-          SizedBox(width: 16),
-          Expanded(child: Text('正在检查更新…')),
-        ],
-      ),
-    ),
+    builder: (dialogContext) {
+      loadingContext = dialogContext;
+      return const PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.5)),
+              SizedBox(width: 16),
+              Expanded(child: Text('正在检查更新…')),
+            ],
+          ),
+        ),
+      );
+    },
   );
   try {
     final info = await UpdateService.instance.manualCheck();
+    if (loadingContext != null && loadingContext!.mounted) {
+      Navigator.of(loadingContext!).pop();
+    }
     if (!context.mounted) return;
-    Navigator.of(context, rootNavigator: true).pop();
     if (info == null) {
       showMessage(context, '已是最新版本');
     } else {
       await showUpdateDialog(context, info);
     }
   } catch (e) {
-    if (!context.mounted) return;
-    Navigator.of(context, rootNavigator: true).pop();
-    showMessage(context, '检查更新失败：$e');
+    if (loadingContext != null && loadingContext!.mounted) {
+      Navigator.of(loadingContext!).pop();
+    }
+    if (context.mounted) showMessage(context, '检查更新失败：$e');
   }
 }
 
@@ -220,24 +230,31 @@ Future<void> _downloadWithChoice(
   UpdateMirror? mirror,
 }) async {
   final progress = ValueNotifier<double>(0);
+  BuildContext? progressContext;
   showDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => AlertDialog(
-      content: ValueListenableBuilder<double>(
-        valueListenable: progress,
-        builder: (_, value, __) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('正在下载安装包…'),
-            const SizedBox(height: 16),
-            LinearProgressIndicator(value: value > 0 ? value : null),
-            const SizedBox(height: 8),
-            Text('${(value * 100).round()}%'),
-          ],
+    builder: (dialogContext) {
+      progressContext = dialogContext;
+      return PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: ValueListenableBuilder<double>(
+            valueListenable: progress,
+            builder: (_, value, _) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('正在下载安装包…'),
+                const SizedBox(height: 16),
+                LinearProgressIndicator(value: value > 0 ? value : null),
+                const SizedBox(height: 8),
+                Text('${(value * 100).round()}%'),
+              ],
+            ),
+          ),
         ),
-      ),
-    ),
+      );
+    },
   );
   try {
     final saved = await UpdateService.instance.download(
@@ -245,17 +262,17 @@ Future<void> _downloadWithChoice(
       mirror: mirror,
       onProgress: (value) => progress.value = value,
     );
+    if (progressContext != null && progressContext!.mounted) {
+      Navigator.of(progressContext!).pop();
+    }
     if (context.mounted) {
-      Navigator.of(context, rootNavigator: true).pop();
       await _showDownloadResult(context, saved);
     }
   } catch (e) {
-    if (context.mounted) {
-      Navigator.of(context, rootNavigator: true).pop();
-      showMessage(context, '下载失败：$e');
+    if (progressContext != null && progressContext!.mounted) {
+      Navigator.of(progressContext!).pop();
     }
-  } finally {
-    progress.dispose();
+    if (context.mounted) showMessage(context, '下载失败：$e');
   }
 }
 
