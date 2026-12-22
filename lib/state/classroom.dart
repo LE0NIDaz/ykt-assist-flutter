@@ -915,6 +915,17 @@ class ClassroomController extends ChangeNotifier {
           draft: draft,
         );
       }
+      // 补交接口有时会返回 code=0 但服务端没有真正记录（过期/未开启补交）。
+      // 重新拉一次课件看这道题的 result 是否出现；没出现就不能标记“已提交”，
+      // 否则界面会被锁成已提交，用户连手动重试都做不了。
+      if (expired) {
+        final verified = await _verifyAnswerRecorded(problem.problemId);
+        if (verified == false) {
+          notice = '补交请求已返回，但服务端还没有记录这道题；已保留为未提交，可手动重试';
+          _safeNotify();
+          return '补交未生效（服务端无记录），已保留为未提交';
+        }
+      }
       final current = _items[problem.problemId];
       if (current != null) {
         _items[problem.problemId] = current.copyWith(submitted: true, submittedViaRetry: expired);
@@ -929,6 +940,38 @@ class ClassroomController extends ChangeNotifier {
     } catch (e) {
       return e is RainException ? e.message : '$e';
     }
+  }
+
+  /// 提交后回查服务端课件：result 非空才算真的记录上了。
+  /// 返回 false=服务端还没有记录；true=已有记录；null=查不了（网络/没有课件），按成功处理。
+  Future<bool?> _verifyAnswerRecorded(String problemId) async {
+    final pid = presentation?.presentationId;
+    if (pid == null || pid.isEmpty) return null;
+    try {
+      final fresh = await fetchLivePresentation(
+        http,
+        uid: user.uid,
+        bearer: credential.bearer,
+        presentationId: pid,
+      );
+      for (final slide in fresh.slides) {
+        final p = slide.problem;
+        if (p != null && p.problemId == problemId) return p.hasResult;
+      }
+      return null;
+    } catch (e) {
+      Log.w('提交后核验失败：$e');
+      return null;
+    }
+  }
+
+  /// 手动“重新提交”：把本地已提交标记撤掉，让用户能再试一次。
+  void markUnsubmitted(String problemId) {
+    final item = _items[problemId];
+    if (item == null) return;
+    _items[problemId] = item.copyWith(submitted: false, submittedViaRetry: false);
+    _scheduleCacheSave();
+    _safeNotify();
   }
 
   /// 提前分析：题目是否开放都可以调用，结果缓存到题目上。

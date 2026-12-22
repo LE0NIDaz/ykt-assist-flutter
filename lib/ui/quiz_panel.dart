@@ -257,6 +257,13 @@ class _QuizDetailSheetState extends State<QuizDetailSheet> {
     if (Navigator.of(context).canPop()) Navigator.pop(context);
   }
 
+  Future<void> _forceResubmit() async {
+    final item = _item;
+    if (item == null) return;
+    widget.controller.markUnsubmitted(item.problem.problemId);
+    await _submit();
+  }
+
   Future<void> _runSync(QuizItem item) async {
     final user = AccountStore.instance.current;
     if (user == null) return;
@@ -399,14 +406,16 @@ class _QuizDetailSheetState extends State<QuizDetailSheet> {
                       label: const Text('填入答案'),
                     ),
                   const Spacer(),
-                  FilledButton(
-                    onPressed: _submitting || item.submitted ? null : _submit,
-                    child: Text(
-                      item.submitted
-                          ? '已提交'
-                          : (item.shouldRetry ? '补交答案' : '提交答案'),
+                  if (item.submitted)
+                    OutlinedButton(
+                      onPressed: _submitting ? null : _forceResubmit,
+                      child: const Text('重新提交'),
+                    )
+                  else
+                    FilledButton(
+                      onPressed: _submitting ? null : _submit,
+                      child: Text(item.shouldRetry ? '补交答案' : '提交答案'),
                     ),
-                  ),
                 ],
               ),
               if (!item.unlocked)
