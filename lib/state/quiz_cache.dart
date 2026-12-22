@@ -157,8 +157,9 @@ class QuizCache {
       items[problemId.toString()] = item.copyWith(
         draft: draft,
         aiSuggestion: suggestion,
-        submitted: value['submitted'] == true,
-        submittedViaRetry: value['viaRetry'] == true,
+        // 缓存只能“补充”已提交状态，不能把服务端 result 已经确认的已提交改回未提交。
+        submitted: item.submitted || value['submitted'] == true,
+        submittedViaRetry: item.submittedViaRetry || value['viaRetry'] == true,
       );
     });
   }

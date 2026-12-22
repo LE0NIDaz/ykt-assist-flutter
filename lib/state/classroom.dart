@@ -686,7 +686,9 @@ class ClassroomController extends ChangeNotifier {
         extendSeconds: existing?.extendSeconds ?? 0,
         draft: existing?.draft ?? AnswerDraft(),
         aiSuggestion: existing?.aiSuggestion,
-        submitted: existing?.submitted ?? false,
+        // 服务端课件里带 result 的题说明已经作答过；以服务端记录为准，
+        // 避免本地缓存没来得及保存时被当作漏做而重复补交。
+        submitted: (existing?.submitted ?? false) || problem.hasResult,
         submittedViaRetry: existing?.submittedViaRetry ?? false,
         closed: existing?.closed ?? false,
       );

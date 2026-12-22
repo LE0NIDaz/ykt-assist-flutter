@@ -78,6 +78,7 @@ class Problem {
     this.pollingCount,
     this.dt,
     this.cover,
+    this.hasResult = false,
   });
 
   final String problemId;
@@ -95,6 +96,9 @@ class Problem {
   final List<ProblemBlank> blanks;
   final int? pollingCount;
   final int? dt;
+
+  /// 课件接口返回的 result 非空，说明这个账号已经作答过（服务端记录）。
+  final bool hasResult;
 
   bool get isChoice => ProblemType.isChoice(problemType);
 
@@ -146,6 +150,7 @@ class Problem {
       pollingCount: json['pollingCount'] is num ? (json['pollingCount'] as num).toInt() : null,
       dt: json['dt'] is num ? (json['dt'] as num).toInt() : null,
       cover: json['cover']?.toString(),
+      hasResult: json['result'] != null,
     );
   }
 }

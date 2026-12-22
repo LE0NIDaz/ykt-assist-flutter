@@ -90,4 +90,21 @@ void main() {
     );
     expect(restored['p1']!.draft.text, isEmpty);
   });
+
+  test('Problem 解析 result 非空视为服务端已作答', () {
+    final done = Problem.fromJson({'problemId': 'p9', 'problemType': 1, 'body': 'x', 'result': ['A']});
+    final open = Problem.fromJson({'problemId': 'p9', 'problemType': 1, 'body': 'x'});
+    expect(done?.hasResult, isTrue);
+    expect(open?.hasResult, isFalse);
+  });
+
+  test('缓存未记录已提交时，不会把服务端 result 的已提交状态覆盖回未提交', () async {
+    final unsubmitted = _freshItem()..draft = AnswerDraft(text: '草稿');
+    await QuizCache.save(RainServer.yuketang, 'u1', 'lessonR', {'p1': unsubmitted});
+
+    final fromServer = _freshItem()..submitted = true;
+    final restored = <String, QuizItem>{'p1': fromServer};
+    QuizCache.apply(QuizCache.load(RainServer.yuketang, 'u1', 'lessonR'), restored);
+    expect(restored['p1']!.submitted, isTrue);
+  });
 }
