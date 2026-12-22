@@ -23,6 +23,8 @@ import '../models/user.dart';
 import '../ws/classroom_socket.dart';
 import 'ai.dart';
 import 'quiz_cache.dart';
+import 'accounts.dart';
+import 'sync.dart';
 
 /// 实时课堂控制器：课件、题目、签到、AI 缓存与自动提交都在这里。
 class ClassroomController extends ChangeNotifier {
@@ -1128,7 +1130,34 @@ class ClassroomController extends ChangeNotifier {
     final refreshed = _items[item.problem.problemId] ?? item;
     final result = await submit(refreshed, automatic: true);
     Log.i('自动提交 page=${item.pageNumber} result=${result ?? 'ok'}');
+    if (result == null) unawaited(_syncSubmittedToOthers(refreshed, draft));
     return result;
+  }
+
+  /// 自动提交成功后，把同一题同步给本机其它账号（与手动提交后的同步一致）。
+  Future<void> _syncSubmittedToOthers(QuizItem item, AnswerDraft draft) async {
+    try {
+      final settings = SyncSettings.load(user);
+      if (!settings.syncAnswer) return;
+      final targets = settings.targets(user, AccountStore.instance.othersOn(user.server));
+      if (targets.isEmpty) {
+        Log.w('自动提交同步：没有目标账号');
+        return;
+      }
+      Log.i('自动提交同步：目标 ${targets.length} 个账号');
+      final results = await SyncRunner.syncAnswer(
+        targets: targets,
+        item: item,
+        draft: draft,
+        lessonId: lessonId,
+        settings: settings,
+      );
+      final ok = results.where((e) => e.ok).length;
+      notice = '已自动提交；同步答题：成功 $ok / ${results.length}';
+      _safeNotify();
+    } catch (e) {
+      Log.w('自动提交同步失败：$e');
+    }
   }
 
   /// 兼容旧题：把已经缓存的 AI 结果填入草稿。
