@@ -6,6 +6,7 @@ import '../core/errors.dart';
 import '../core/http.dart';
 import '../models/user.dart';
 import '../state/accounts.dart';
+import '../state/ai.dart';
 import '../state/cloud_config.dart';
 import 'cloud_schedule.dart';
 import 'widgets.dart';
@@ -193,7 +194,19 @@ class _CloudPageState extends State<CloudPage> {
   Future<void> _toggleAnswer(bool value) async {
     setState(() => _busy = true);
     try {
-      await CloudApi(_config).setAnswerEnabled(value);
+      final api = CloudApi(_config);
+      if (value) {
+        // 顺手把本机保存的 AI 配置同步过去，省得用户忘记先点保存。
+        final ai = AiConfig.load();
+        if (ai.configured) {
+          await api.syncAnswerAi(
+            endpoint: ai.endpoint,
+            model: ai.model,
+            apiKey: ai.apiKey,
+          );
+        }
+      }
+      await api.setAnswerEnabled(value);
       await _refreshStatus();
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
