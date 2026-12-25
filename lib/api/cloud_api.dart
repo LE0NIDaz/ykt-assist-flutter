@@ -147,6 +147,24 @@ class CloudApi {
     });
   }
 
+  /// 把 App 的 AI 配置同步给云端答题（不改云端答题开关）。
+  Future<void> syncAnswerAi({
+    required String endpoint,
+    required String model,
+    required String apiKey,
+  }) async {
+    await _post('/api/answer/config', {
+      'endpoint': endpoint,
+      'model': model,
+      if (apiKey.isNotEmpty) 'apiKey': apiKey,
+    });
+  }
+
+  /// 开关云端答题（实验）。
+  Future<void> setAnswerEnabled(bool enabled) async {
+    await _post('/api/answer/config', {'enabled': enabled});
+  }
+
   /// 清空服务端的事件记录。
   Future<void> clearEvents() => _post('/api/events/clear', {});
 
