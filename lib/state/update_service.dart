@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../core/log.dart';
 import '../core/media_store.dart';
 import '../core/prefs.dart';
 
@@ -26,6 +27,8 @@ const updateMirrors = <UpdateMirror>[
   UpdateMirror('gh-proxy-com', 'gh-proxy.com', 'https://gh-proxy.com/', '国内常用，速度一般较快'),
   UpdateMirror('gh-proxy-org', 'gh-proxy.org', 'https://gh-proxy.org/', '同系列备用'),
   UpdateMirror('ghfast-top', 'ghfast.top', 'https://ghfast.top/', '国内常用'),
+  UpdateMirror('gh-llkk', 'gh.llkk.cc', 'https://gh.llkk.cc/', '备用镜像'),
+  UpdateMirror('ghproxy-net', 'ghproxy.net', 'https://ghproxy.net/', '备用镜像（可能较慢）'),
 ];
 
 enum UpdateNecessity { optional, required }
@@ -331,6 +334,9 @@ class UpdateService {
     return s.trim();
   }
 
+  /// 当前平台对应的安装包资产名（UI 拼镜像/失败提示用）。
+  String assetNameForPlatform() => _assetNameForPlatform();
+
   String _assetNameForPlatform() {
     if (Platform.isIOS) return 'ykt-assist-unsigned.ipa';
     if (Platform.isAndroid) {
@@ -362,13 +368,18 @@ class UpdateService {
         headers: {'User-Agent': 'ykt-assist-updater'},
       ),
     );
-    await dio.download(
-      url,
-      tmp.path,
-      onReceiveProgress: (received, total) {
-        if (total > 0) onProgress?.call((received / total).clamp(0.0, 1.0));
-      },
-    );
+    try {
+      await dio.download(
+        url,
+        tmp.path,
+        onReceiveProgress: (received, total) {
+          if (total > 0) onProgress?.call((received / total).clamp(0.0, 1.0));
+        },
+      );
+    } catch (e) {
+      Log.w('更新下载失败 url=$url：$e');
+      rethrow;
+    }
     try {
       if (Platform.isAndroid) {
         final bytes = await tmp.readAsBytes();
