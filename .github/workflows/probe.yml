@@ -7,36 +7,28 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: ai test
+      - name: get config
+        run: |
+          curl -sS --max-time 30 -H "X-Token: ykt2026token" "https://ykt-cloud-deploy.ykt-tasks.workers.dev/api/answer/config" -w "\nGET status %{http_code}\n"
+      - name: sync config
         env:
           AI_KEY: ${{ secrets.ANSWER_AI_KEY }}
         run: |
           python3 - <<'PY'
           import json, os, urllib.request, urllib.error
           key = os.environ["AI_KEY"]
-          body = json.dumps({"model": "deepseek-flash", "messages": [{"role":"user","content":"只回复：正常"}], "max_tokens": 8}).encode()
-          req = urllib.request.Request("https://api.deepseek.com/v1/chat/completions", data=body, headers={"Content-Type":"application/json","Authorization":"Bearer "+key})
+          body = json.dumps({"endpoint": "https://api.deepseek.com/v1", "model": "deepseek-flash", "apiKey": key, "prefetch": True}).encode()
+          req = urllib.request.Request("https://ykt-cloud-deploy.ykt-tasks.workers.dev/api/answer/config", data=body, method="POST",
+                                       headers={"X-Token": "ykt2026token", "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
           try:
-              r = urllib.request.urlopen(req, timeout=40); data = r.read()[:300].decode("utf-8","ignore"); print("ai status", r.status, data.replace(key, "***"))
+              r = urllib.request.urlopen(req, timeout=30)
+              print("config status", r.status, r.read()[:100].decode())
           except urllib.error.HTTPError as e:
-              print("ai status", e.code, e.read()[:200].decode("utf-8","ignore").replace(key, "***"))
-          except Exception as e:
-              print("ai error", type(e).__name__)
-          PY
-      - name: sync config
-        env:
-          AI_KEY: ${{ secrets.ANSWER_AI_KEY }}
-        run: |
-          python3 - <<'PY'
-          import json, os, urllib.request
-          key = os.environ["AI_KEY"]
-          body = json.dumps({"enabled": True, "endpoint": "https://api.deepseek.com/v1", "model": "deepseek-flash", "apiKey": key, "prefetch": True}).encode()
-          req = urllib.request.Request("https://ykt-cloud-deploy.ykt-tasks.workers.dev/api/answer/config", data=body, method="POST", headers={"X-Token":"ykt2026token","Content-Type":"application/json"})
-          r = urllib.request.urlopen(req, timeout=30); print("config", r.status, r.read()[:80].decode())
+              print("config status", e.code, e.read()[:300].decode("utf-8", "ignore").replace(key, "***"))
           PY
       - name: status
         run: |
-          sleep 25
+          sleep 20
           curl -sS --max-time 40 -H "X-Token: ykt2026token" "https://ykt-cloud-deploy.ykt-tasks.workers.dev/api/status" -o /tmp/status.json
           python3 - <<'PY'
           import json
