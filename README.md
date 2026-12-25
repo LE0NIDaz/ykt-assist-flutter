@@ -7,6 +7,8 @@
 - **下载安装包**：<https://github.com/LE0NIDaz/ykt-assist-flutter/releases/latest>
   - Android：`ykt-arm64.apk`（多数 64 位手机）或 `ykt-armv7.apk`（32 位老机型）
   - iOS：`ykt-assist-unsigned.ipa`（未签名，需要自签）
+
+> 安装包只在本仓库的 Releases 页面发布；若从其他渠道付费获取，建议先核对来源。
 - 首次打开先在 **登录** 页用扫码或 Cookie 登录（账号密码 / 短信登录需要过人机验证）
 - 想要云端签到：按下方「构建」里的说明部署 `server/cloudflare` 的 Worker，再在 App 的
   **我的 → 云端签到** 页填 Worker 地址和口令
