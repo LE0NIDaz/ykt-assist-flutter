@@ -49,6 +49,10 @@ class _ClassroomPageState extends State<ClassroomPage> with WidgetsBindingObserv
   /// 程序自己翻页期间，不要把 PageView 的回调当成用户操作。
   bool _suppressPageChange = false;
 
+  /// 只有手指拖动（带 dragDetails 的滚动）才算手动翻页；恢复前台、布局重建、
+  /// 程序跳页产生的滚动/页码回调都不能取消跟随。
+  bool _userScrolling = false;
+
   /// 自动进班的页面已经因下课退出过（避免重复 pop）。
   bool _autoExited = false;
 
@@ -155,6 +159,15 @@ class _ClassroomPageState extends State<ClassroomPage> with WidgetsBindingObserv
 
   // 扫码/图片扫码入口已移除（现在走 source 91 免扫码入课，主页 FAB 也保留扫码入口）。
 
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (notification is ScrollStartNotification && notification.dragDetails != null) {
+      _userScrolling = true;
+    } else if (notification is ScrollEndNotification) {
+      _userScrolling = false;
+    }
+    return false;
+  }
+
   /// 跟随老师的视图同步：只在开启跟随时生效。
   void _syncFollow() {
     final controller = _controller;
@@ -218,7 +231,7 @@ class _ClassroomPageState extends State<ClassroomPage> with WidgetsBindingObserv
 
   /// 卷轴模式手动滚动时，把"我在第几页"同步到导航条。
   void _onScrollPositions() {
-    if (_programmaticScroll || !_scrollMode) return;
+    if (_programmaticScroll || !_scrollMode || !_userScrolling) return;
     final controller = _controller;
     if (controller == null) return;
     final positions = _itemPositions.itemPositions.value;
@@ -596,11 +609,13 @@ class _ClassroomPageState extends State<ClassroomPage> with WidgetsBindingObserv
   /// 翻页模式：一次一页，左右滑动。
   Widget _buildPageView(ClassroomController controller, Presentation presentation) {
     final theme = Theme.of(context);
-    return PageView.builder(
+    return NotificationListener<ScrollNotification>(
+      onNotification: _onScrollNotification,
+      child: PageView.builder(
       controller: _pageController,
       itemCount: presentation.slides.length,
       onPageChanged: (index) {
-        if (_suppressPageChange) return;
+        if (_suppressPageChange || !_userScrolling) return;
         controller.goToPage(index + 1);
       },
       itemBuilder: (context, index) {
@@ -615,6 +630,7 @@ class _ClassroomPageState extends State<ClassroomPage> with WidgetsBindingObserv
           ),
         );
       },
+      ),
     );
   }
 
@@ -626,7 +642,9 @@ class _ClassroomPageState extends State<ClassroomPage> with WidgetsBindingObserv
         : 16 / 9;
     return Container(
       color: theme.colorScheme.surfaceContainerLow,
-      child: ScrollablePositionedList.builder(
+      child: NotificationListener<ScrollNotification>(
+        onNotification: _onScrollNotification,
+        child: ScrollablePositionedList.builder(
         itemScrollController: _itemScroll,
         itemPositionsListener: _itemPositions,
         padding: const EdgeInsets.symmetric(vertical: 8),
@@ -682,6 +700,7 @@ class _ClassroomPageState extends State<ClassroomPage> with WidgetsBindingObserv
           ),
           );
         },
+        ),
       ),
     );
   }
