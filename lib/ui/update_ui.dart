@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/media_store.dart';
@@ -272,8 +273,66 @@ Future<void> _downloadWithChoice(
     if (progressContext != null && progressContext!.mounted) {
       Navigator.of(progressContext!).pop();
     }
-    if (context.mounted) showMessage(context, '下载失败：$e');
+    if (context.mounted) await _showDownloadFailed(context, info, mirror, e);
   }
+}
+
+/// 下载失败：给出错误、用于排查的 URL，以及「复制链接 / 浏览器打开」两条兜底路径。
+Future<void> _showDownloadFailed(
+  BuildContext context,
+  UpdateInfo info,
+  UpdateMirror? mirror,
+  Object error,
+) {
+  final name = UpdateService.instance.assetNameForPlatform();
+  final direct = info.assetUrl(name);
+  final url = mirror == null ? direct : '${mirror.prefix}$direct';
+  return showDialog<void>(
+    context: context,
+    builder: (dialogContext) {
+      final theme = Theme.of(dialogContext);
+      return AlertDialog(
+        title: const Text('下载失败'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SelectableText('$error', style: theme.textTheme.bodySmall),
+              const SizedBox(height: 10),
+              Text(
+                '如果出现 HandshakeException / 连接被中断，是当前网络访问不了 GitHub 或镜像。'
+                '可以开启代理（全局模式）后重试，或复制链接到浏览器里下载。',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 8),
+              SelectableText(url, style: theme.textTheme.bodySmall),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: url));
+              showMessage(dialogContext, '已复制下载链接');
+            },
+            child: const Text('复制链接'),
+          ),
+          TextButton(
+            onPressed: () async {
+              final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+              if (!ok && dialogContext.mounted) showMessage(dialogContext, '无法打开浏览器');
+            },
+            child: const Text('浏览器打开'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      );
+    },
+  );
 }
 
 Future<void> _showDownloadResult(BuildContext context, UpdateDownloadResult saved) {
