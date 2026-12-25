@@ -99,64 +99,91 @@ class _CloudPageState extends State<CloudPage> {
         });
       });
 
-  /// 多账号时先选一个再上传；服务器按账号名合并，不会顶掉别人。
-  Future<RainUser?> _pickAccount() async {
+  /// 多账号时勾选要上传的账号（可多选，默认全选）；服务器按账号名合并，不会顶掉别人。
+  Future<List<RainUser>> _pickAccounts() async {
     final users = AccountStore.instance.users;
-    if (users.isEmpty) return null;
-    if (users.length == 1) return users.first;
-    final current = AccountStore.instance.current;
-    return showDialog<RainUser>(
+    if (users.isEmpty) return const [];
+    if (users.length == 1) return users;
+    final selected = <String>{for (final u in users) u.storageId};
+    final result = await showDialog<List<RainUser>>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('选择要上传的账号'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              for (final user in users)
-                ListTile(
-                  leading: Icon(
-                    user.storageId == current?.storageId
-                        ? Icons.radio_button_checked
-                        : Icons.radio_button_unchecked,
-                    size: 20,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setLocal) => AlertDialog(
+          title: const Text('选择要上传的账号（可多选）'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final user in users)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: selected.contains(user.storageId),
+                    title: Text(user.name.isEmpty ? user.uid : user.name),
+                    subtitle: Text(user.server.storageKey, style: const TextStyle(fontSize: 11)),
+                    onChanged: (value) => setLocal(() {
+                      if (value == true) {
+                        selected.add(user.storageId);
+                      } else {
+                        selected.remove(user.storageId);
+                      }
+                    }),
                   ),
-                  title: Text(user.name.isEmpty ? user.uid : user.name),
-                  subtitle: Text(user.server.storageKey, style: const TextStyle(fontSize: 11)),
-                  onTap: () => Navigator.pop(context, user),
-                ),
-            ],
+              ],
+            ),
           ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+            FilledButton(
+              onPressed: () => Navigator.pop(
+                context,
+                users.where((u) => selected.contains(u.storageId)).toList(),
+              ),
+              child: const Text('上传'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-        ],
       ),
     );
+    return result ?? const [];
   }
 
   Future<void> _upload() async {
-    final user = await _pickAccount();
-    if (user == null) {
+    final users = await _pickAccounts();
+    if (users.isEmpty) {
       if (mounted) setState(() => _error = '没有可上传的账号，请先登录');
       return;
     }
     await _saveAndRun((api) async {
-      final http = await RainHttp.forUser(user.server, user.uid);
-      final cookie = http.cookies.headerFor(Uri.parse(user.server.baseUrl));
-      if (cookie.isEmpty) throw RainException('没有可上传的 cookie，请重新登录');
-      final count = await api.register(
-        name: user.name.isEmpty ? user.uid : user.name,
-        cookie: cookie,
-        domain: user.server.host,
-        uid: user.uid,
-      );
+      var okCount = 0;
+      final failed = <String>[];
+      for (final user in users) {
+        final label = user.name.isEmpty ? user.uid : user.name;
+        try {
+          final http = await RainHttp.forUser(user.server, user.uid);
+          final cookie = http.cookies.headerFor(Uri.parse(user.server.baseUrl));
+          if (cookie.isEmpty) {
+            failed.add('$label（没有 cookie）');
+            continue;
+          }
+          await api.register(
+            name: label,
+            cookie: cookie,
+            domain: user.server.host,
+            uid: user.uid,
+          );
+          okCount += 1;
+        } catch (e) {
+          failed.add('$label（$e）');
+        }
+      }
       if (!mounted) return;
-      showMessage(context, '已上传，服务器现在共有 $count 个账号');
+      showMessage(
+        context,
+        failed.isEmpty ? '已上传 $okCount 个账号' : '已上传 $okCount 个，失败：${failed.join('、')}',
+      );
     });
   }
-
 
   List<CloudAccount> get _accounts =>
       _status == null ? const [] : _accountsFromStatus(_status!);
