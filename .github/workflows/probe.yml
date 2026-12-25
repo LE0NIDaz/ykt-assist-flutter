@@ -9,21 +9,10 @@ jobs:
     steps:
       - name: test register + status
         run: |
-          python3 - <<'PY'
-          import json, urllib.request, urllib.error
-          base = "https://ykt-cloud-deploy.ykt-tasks.workers.dev"
-          def call(path, method="GET", body=None):
-              data = json.dumps(body).encode() if body is not None else None
-              req = urllib.request.Request(base + path, data=data, method=method,
-                  headers={"X-Token": "ykt2026token", "Content-Type": "application/json"})
-              try:
-                  r = urllib.request.urlopen(req, timeout=30)
-                  return r.status, r.read().decode("utf-8", "ignore")[:500]
-              except urllib.error.HTTPError as e:
-                  return e.code, e.read().decode("utf-8", "ignore")[:500]
-          print("status", call("/api/status")[0])
-          s, b = call("/api/register", "POST", {"accounts": [{"name": "__probe__", "cookie": "sessionid=probe", "domain": "changjiang.yuketang.cn", "uid": "1"}]})
-          print("register", s, b)
-          s, b = call("/api/remove", "POST", {"name": "__probe__"})
-          print("remove", s, b[:100])
-          PY
+          echo "--- status ---"
+          curl -sS -A "ykt-test/1.0" -m 30 -H "X-Token: ykt2026token" "https://ykt-cloud-deploy.ykt-tasks.workers.dev/api/status" -o /tmp/s.json -w "HTTP %{http_code}\n"
+          head -c 300 /tmp/s.json; echo
+          echo "--- register ---"
+          curl -sS -A "ykt-test/1.0" -m 30 -X POST -H "X-Token: ykt2026token" -H "Content-Type: application/json" -d '{"accounts":[{"name":"__probe__","cookie":"sessionid=probe","domain":"changjiang.yuketang.cn","uid":"1"}]}' "https://ykt-cloud-deploy.ykt-tasks.workers.dev/api/register" -w "\nHTTP %{http_code}\n"
+          echo "--- remove ---"
+          curl -sS -A "ykt-test/1.0" -m 30 -X POST -H "X-Token: ykt2026token" -H "Content-Type: application/json" -d '{"name":"__probe__"}' "https://ykt-cloud-deploy.ykt-tasks.workers.dev/api/remove" -w "\nHTTP %{http_code}\n"
