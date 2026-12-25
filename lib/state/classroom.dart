@@ -741,11 +741,16 @@ class ClassroomController extends ChangeNotifier {
   }
 
   /// 手动翻页/跳页：只改我看的位置，不动 teacherPage；手动操作会自动关闭跟随。
+  ///
+  /// 注意：程序同步（跟随老师、首次对齐）也会触发 PageView.onPageChanged，
+  /// 这时页码没变就不能当成用户手动翻页而取消跟随。
   void goToPage(int page) {
     final total = presentation?.slides.length ?? 0;
     if (total == 0) return;
-    viewPage = page.clamp(1, total);
-    if (following) {
+    final target = page.clamp(1, total);
+    final changed = target != viewPage;
+    viewPage = target;
+    if (following && changed) {
       following = false;
       Log.i('手动翻页，已停止跟随');
     }
