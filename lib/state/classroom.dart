@@ -13,6 +13,7 @@ import '../core/classroom_prefs.dart';
 import '../core/errors.dart';
 import '../core/http.dart';
 import '../core/log.dart';
+import '../core/prefs.dart';
 import 'credentials.dart';
 import '../models/credential.dart';
 import '../models/location.dart';
@@ -131,9 +132,17 @@ class ClassroomController extends ChangeNotifier {
   /// 跟随老师：老师翻页时自动跟过去；手动滑动/跳页会自动关掉。
   bool following = false;
 
+  String get _followingKey => 'classroom.follow.$lessonId';
+
+  void _persistFollowing() {
+    // 跟随状态按课堂保存：切后台被系统回收/页面重建后仍能恢复。
+    Prefs.setBool(_followingKey, following);
+  }
+
   void setFollowing(bool value) {
     following = value;
     if (value) viewPage = teacherPageClamped;
+    _persistFollowing();
     Log.i(value ? '开启跟随老师' : '关闭跟随老师');
     _safeNotify();
   }
@@ -371,6 +380,8 @@ class ClassroomController extends ChangeNotifier {
   }
 
   Future<void> start() async {
+    // 恢复这堂课上次的“跟随老师”状态（页面重建后不丢）。
+    following = Prefs.getBool(_followingKey) ?? false;
     // 进课堂先把上次缓存的答题状态读出来，等题目构建好后应用。
     _quizCacheRaw = QuizCache.load(user.server, user.uid, lessonId);
     _ticker ??= Timer.periodic(const Duration(seconds: 1), (_) => _safeNotify());
@@ -752,6 +763,7 @@ class ClassroomController extends ChangeNotifier {
     viewPage = target;
     if (following && changed) {
       following = false;
+      _persistFollowing();
       Log.i('手动翻页，已停止跟随');
     }
     _safeNotify();
