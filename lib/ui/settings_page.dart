@@ -10,10 +10,12 @@ import '../core/errors.dart';
 import '../core/http.dart';
 import '../core/log.dart';
 import '../core/storage_prefs.dart';
+import '../api/cloud_api.dart';
 import '../models/user.dart';
 import '../state/accounts.dart';
 import '../state/ai.dart';
 import '../state/sync.dart';
+import '../state/cloud_config.dart';
 import 'cloud_page.dart';
 import 'diagnostics_page.dart';
 import 'self_check_page.dart';
@@ -589,8 +591,22 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     final typedKey = _key.text.trim();
     if (typedKey.isNotEmpty) config.apiKey = typedKey;
     await config.save();
+    var cloudNote = '';
+    final cloud = CloudConfig.load();
+    if (cloud.configured) {
+      try {
+        await CloudApi(cloud).syncAnswerAi(
+          endpoint: config.endpoint,
+          model: config.model,
+          apiKey: config.apiKey,
+        );
+        cloudNote = '，已同步到云端答题';
+      } catch (e) {
+        cloudNote = '（云端同步失败：${e is RainException ? e.message : e}）';
+      }
+    }
     if (!mounted) return;
-    showMessage(context, '已保存 AI 配置');
+    showMessage(context, '已保存 AI 配置$cloudNote');
   }
 
   @override
