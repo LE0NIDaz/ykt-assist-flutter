@@ -7,28 +7,8 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: get config
-        run: |
-          curl -sS --max-time 30 -H "X-Token: ykt2026token" "https://ykt-cloud-deploy.ykt-tasks.workers.dev/api/answer/config" -w "\nGET status %{http_code}\n"
-      - name: sync config
-        env:
-          AI_KEY: ${{ secrets.ANSWER_AI_KEY }}
-        run: |
-          python3 - <<'PY'
-          import json, os, urllib.request, urllib.error
-          key = os.environ["AI_KEY"]
-          body = json.dumps({"endpoint": "https://api.deepseek.com/v1", "model": "deepseek-flash", "apiKey": key, "prefetch": True}).encode()
-          req = urllib.request.Request("https://ykt-cloud-deploy.ykt-tasks.workers.dev/api/answer/config", data=body, method="POST",
-                                       headers={"X-Token": "ykt2026token", "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
-          try:
-              r = urllib.request.urlopen(req, timeout=30)
-              print("config status", r.status, r.read()[:100].decode())
-          except urllib.error.HTTPError as e:
-              print("config status", e.code, e.read()[:300].decode("utf-8", "ignore").replace(key, "***"))
-          PY
       - name: status
         run: |
-          sleep 20
           curl -sS --max-time 40 -H "X-Token: ykt2026token" "https://ykt-cloud-deploy.ykt-tasks.workers.dev/api/status" -o /tmp/status.json
           python3 - <<'PY'
           import json
@@ -36,6 +16,6 @@ jobs:
           print('build', d.get('build'))
           print('mode', d.get('mode'), 'fast', d.get('fast'))
           print('answer', d.get('answer'))
-          for e in (d.get('events') or [])[:12]:
-              print('EVENT', e.get('time'), (e.get('detail') or '')[:160])
+          for e in (d.get('events') or []):
+              print('EVENT', e.get('time'), (e.get('detail') or '')[:180])
           PY
