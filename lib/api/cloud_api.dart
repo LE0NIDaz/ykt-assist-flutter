@@ -176,10 +176,16 @@ class CloudApi {
     required String name,
     required String cookie,
     String? domain,
+    String? uid,
   }) async {
     final data = await _post('/api/register', {
       'accounts': [
-        {'name': name, 'cookie': cookie, if (domain != null) 'domain': domain},
+        {
+          'name': name,
+          'cookie': cookie,
+          if (domain != null) 'domain': domain,
+          if (uid != null) 'uid': uid,
+        },
       ],
     });
     return data['count'] is num ? (data['count'] as num).toInt() : 0;
