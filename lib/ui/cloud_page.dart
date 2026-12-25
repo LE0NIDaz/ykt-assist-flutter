@@ -38,6 +38,10 @@ class _CloudPageState extends State<CloudPage> {
   final Map<String, bool> _draftAccounts = {};
   bool _dirty = false;
 
+  /// 云端答题（实验）开关与 AI 配置同步状态。
+  bool _answerEnabled = false;
+  bool _answerHasKey = false;
+
   String get _mode => _draftMode;
   List<ScheduleTask> _tasks = [];
   List<CloudCheckItem>? _checks;
@@ -178,6 +182,26 @@ class _CloudPageState extends State<CloudPage> {
     return '${local.month}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
   }
 
+  void _applyAnswerStatus(Map<String, dynamic> status) {
+    final answer = status['answer'];
+    if (answer is Map) {
+      _answerEnabled = answer['enabled'] == true;
+      _answerHasKey = answer['hasKey'] == true;
+    }
+  }
+
+  Future<void> _toggleAnswer(bool value) async {
+    setState(() => _busy = true);
+    try {
+      await CloudApi(_config).setAnswerEnabled(value);
+      await _refreshStatus();
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _refreshStatus() async {
     try {
       final status = await CloudApi(_config).status();
@@ -185,6 +209,7 @@ class _CloudPageState extends State<CloudPage> {
       setState(() {
         _status = status;
         if (!_dirty) _applyDraft(status);
+        _applyAnswerStatus(status);
       });
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
@@ -213,6 +238,7 @@ class _CloudPageState extends State<CloudPage> {
     _draftAccounts
       ..clear()
       ..addEntries(_accountsFromStatus(status).map((a) => MapEntry(a.name, a.enabled)));
+    _applyAnswerStatus(status);
     _dirty = false;
   }
 
@@ -538,6 +564,18 @@ class _CloudPageState extends State<CloudPage> {
                   ],
                 ),
               ),
+            const SizedBox(height: 12),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: _answerEnabled,
+              onChanged: _busy ? null : _toggleAnswer,
+              title: const Text('云端答题（实验）'),
+              subtitle: Text(
+                _answerHasKey
+                    ? 'AI 配置已同步；提前分析课件题目，开题后自动提交'
+                    : '先在「AI 答题配置」保存 AI 配置（会自动同步到云端）',
+              ),
+            ),
             if (_mode == 'auto') ...[
             const SizedBox(height: 16),
             Text('定时与延时', style: theme.textTheme.titleSmall),
