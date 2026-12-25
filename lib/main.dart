@@ -8,6 +8,7 @@ import 'state/accounts.dart';
 import 'state/ai.dart';
 import 'state/update_service.dart';
 import 'ui/courses_page.dart';
+import 'ui/first_run_disclaimer.dart';
 import 'ui/feed_page.dart';
 import 'ui/profile_page.dart';
 
@@ -64,6 +65,14 @@ class RootPage extends StatefulWidget {
 
 class _RootPageState extends State<RootPage> {
   int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) showFirstRunDisclaimerIfNeeded(context);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
