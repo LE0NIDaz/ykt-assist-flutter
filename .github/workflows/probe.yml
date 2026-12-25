@@ -17,7 +17,7 @@ jobs:
           print('mode', d.get('mode'), 'fast', d.get('fast'))
           print('answer', d.get('answer'))
           for a in (d.get('accounts') or []):
-              print('ACC', a.get('name'), a.get('enabled'), 'uid=' + str(a.get('hasUid')))
-          for e in (d.get('events') or [])[:18]:
+              print('ACC', a.get('name'), a.get('enabled'), 'uid=' + str(a.get('hasUid')), 'sid=' + str(a.get('sid')))
+          for e in (d.get('events') or []):
               print('EVENT', e.get('time'), (e.get('detail') or '')[:170])
           PY
