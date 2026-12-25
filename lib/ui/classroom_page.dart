@@ -211,7 +211,8 @@ class _ClassroomPageState extends State<ClassroomPage> with WidgetsBindingObserv
     } catch (_) {
       // 列表还没挂载完时忽略，下一次操作会补上。
     } finally {
-      _programmaticScroll = false;
+      // 位置回调可能在 scrollTo 返回后的下一帧才到，延后一帧再解除忽略。
+      WidgetsBinding.instance.addPostFrameCallback((_) => _programmaticScroll = false);
     }
   }
 
