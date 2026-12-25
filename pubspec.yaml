@@ -1,7 +1,7 @@
 name: ykt_assist
 description: "雨课堂助手（iOS/Android）——课堂入课、签到、答题、课件与动态；不含学习通。"
 publish_to: 'none'
-version: 1.0.77+78
+version: 1.0.78+79
 
 environment:
   sdk: ^3.11.5
