@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../core/media_store.dart';
 import '../state/update_service.dart';
 import 'widgets.dart';
 
@@ -112,7 +110,7 @@ Future<void> showUpdateDialog(BuildContext context, UpdateInfo info) {
                 Text(info.notes.isEmpty ? '暂无更新说明' : info.notes),
                 const SizedBox(height: 16),
                 Text(
-                  '镜像下载一般国内更快、不用代理；GitHub 直连可能需要代理。',
+                  '点击下方按钮会打开 GitHub Release 页面，请在浏览器里下载对应的安装包。',
                   style: theme.textTheme.bodySmall,
                 ),
               ],
@@ -127,26 +125,9 @@ Future<void> showUpdateDialog(BuildContext context, UpdateInfo info) {
             },
             child: const Text('跳过此版本'),
           ),
-          TextButton(
-            onPressed: () => _openReleasePage(info),
-            child: const Text('GitHub 页面'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.of(dialogContext).pop();
-              _downloadWithChoice(context, info);
-            },
-            child: const Text('直接下载'),
-          ),
           FilledButton(
-            onPressed: () async {
-              Navigator.of(dialogContext).pop();
-              final mirror = await _pickMirror(context);
-              if (mirror == null) return;
-              if (!context.mounted) return;
-              await _downloadWithChoice(context, info, mirror: mirror);
-            },
-            child: const Text('镜像下载'),
+            onPressed: () => _openReleasePage(info),
+            child: const Text('前往 GitHub 下载'),
           ),
         ],
       );
@@ -198,194 +179,4 @@ Future<void> _openReleasePage(UpdateInfo info) async {
   final uri = Uri.tryParse(info.releasePageUrl);
   if (uri == null) return;
   await launchUrl(uri, mode: LaunchMode.externalApplication);
-}
-
-Future<UpdateMirror?> _pickMirror(BuildContext context) {
-  return showModalBottomSheet<UpdateMirror>(
-    context: context,
-    builder: (sheetContext) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const ListTile(
-            title: Text('选择镜像源'),
-            subtitle: Text('镜像一般国内更快，不需要代理'),
-          ),
-          for (final mirror in updateMirrors)
-            ListTile(
-              leading: const Icon(Icons.cloud_download_outlined),
-              title: Text(mirror.name),
-              subtitle: Text(mirror.description),
-              onTap: () => Navigator.of(sheetContext).pop(mirror),
-            ),
-          const SizedBox(height: 8),
-        ],
-      ),
-    ),
-  );
-}
-
-Future<void> _downloadWithChoice(
-  BuildContext context,
-  UpdateInfo info, {
-  UpdateMirror? mirror,
-}) async {
-  final progress = ValueNotifier<double>(0);
-  BuildContext? progressContext;
-  showDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (dialogContext) {
-      progressContext = dialogContext;
-      return PopScope(
-        canPop: false,
-        child: AlertDialog(
-          content: ValueListenableBuilder<double>(
-            valueListenable: progress,
-            builder: (_, value, _) => Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('正在下载安装包…'),
-                const SizedBox(height: 16),
-                LinearProgressIndicator(value: value > 0 ? value : null),
-                const SizedBox(height: 8),
-                Text('${(value * 100).round()}%'),
-              ],
-            ),
-          ),
-        ),
-      );
-    },
-  );
-  try {
-    final saved = await UpdateService.instance.download(
-      info,
-      mirror: mirror,
-      onProgress: (value) => progress.value = value,
-    );
-    if (progressContext != null && progressContext!.mounted) {
-      Navigator.of(progressContext!).pop();
-    }
-    if (context.mounted) {
-      await _showDownloadResult(context, saved);
-    }
-  } catch (e) {
-    if (progressContext != null && progressContext!.mounted) {
-      Navigator.of(progressContext!).pop();
-    }
-    if (context.mounted) await _showDownloadFailed(context, info, mirror, e);
-  }
-}
-
-/// 下载失败：给出错误、用于排查的 URL，以及「复制链接 / 浏览器打开」两条兜底路径。
-Future<void> _showDownloadFailed(
-  BuildContext context,
-  UpdateInfo info,
-  UpdateMirror? mirror,
-  Object error,
-) {
-  final name = UpdateService.instance.assetNameForPlatform();
-  final direct = info.assetUrl(name);
-  final url = mirror == null ? direct : '${mirror.prefix}$direct';
-  return showDialog<void>(
-    context: context,
-    builder: (dialogContext) {
-      final theme = Theme.of(dialogContext);
-      return AlertDialog(
-        title: const Text('下载失败'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SelectableText('$error', style: theme.textTheme.bodySmall),
-              const SizedBox(height: 10),
-              Text(
-                '如果出现 HandshakeException / 连接被中断，是当前网络访问不了 GitHub 或镜像。'
-                '可以开启代理（全局模式）后重试，或复制链接到浏览器里下载。',
-                style: theme.textTheme.bodySmall,
-              ),
-              const SizedBox(height: 8),
-              SelectableText(url, style: theme.textTheme.bodySmall),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: url));
-              showMessage(dialogContext, '已复制下载链接');
-            },
-            child: const Text('复制链接'),
-          ),
-          TextButton(
-            onPressed: () async {
-              final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-              if (!ok && dialogContext.mounted) showMessage(dialogContext, '无法打开浏览器');
-            },
-            child: const Text('浏览器打开'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
-      );
-    },
-  );
-}
-
-Future<void> _showDownloadResult(BuildContext context, UpdateDownloadResult saved) {
-  return showDialog<void>(
-    context: context,
-    builder: (dialogContext) {
-      final theme = Theme.of(dialogContext);
-      return AlertDialog(
-        title: const Text('下载完成'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('已将安装包保存到：'),
-              const SizedBox(height: 6),
-              SelectableText(
-                saved.displayPath,
-                style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
-              ),
-              if (saved.isIpa) ...[
-                const SizedBox(height: 10),
-                Text(
-                  '这是未签名的 IPA，需要用自签工具安装。',
-                  style: theme.textTheme.bodySmall,
-                ),
-              ],
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('关闭'),
-          ),
-          if (saved.canInstall)
-            FilledButton(
-              onPressed: () async {
-                final ok = await MediaStore.installApk(saved.contentUri!);
-                if (!dialogContext.mounted) return;
-                if (ok) {
-                  Navigator.of(dialogContext).pop();
-                } else {
-                  showMessage(
-                    dialogContext,
-                    '如提示未授权，请在系统设置里允许本应用安装未知应用后再试',
-                  );
-                }
-              },
-              child: const Text('安装'),
-            ),
-        ],
-      );
-    },
-  );
 }
