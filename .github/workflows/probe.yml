@@ -7,21 +7,8 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: run poll and inspect
-        run: |
-          curl -sS --max-time 120 -H "X-Token: ykt2026token" "https://ykt-cloud-deploy.ykt-tasks.workers.dev/api/run" -o /tmp/run.json
-          python3 - <<'PY'
-          import json
-          d = json.load(open('/tmp/run.json'))
-          print('run ok', d.get('ok'), 'signedCount', d.get('signedCount'), 'ran', d.get('ran'))
-          print('run failures', d.get('failures'))
-          print('run paused', d.get('paused'), 'outsideWindow', d.get('outsideWindow'), 'outsideSchedule', d.get('outsideSchedule'))
-          print('run activeKeys', d.get('activeKeys'))
-          print('run signed', [(s.get('account'), s.get('lessonName'), s.get('lessonId'), bool(s.get('bearer'))) for s in (d.get('signedInfo') or [])])
-          PY
       - name: status
         run: |
-          sleep 5
           curl -sS --max-time 40 -H "X-Token: ykt2026token" "https://ykt-cloud-deploy.ykt-tasks.workers.dev/api/status" -o /tmp/status.json
           python3 - <<'PY'
           import json
@@ -30,6 +17,6 @@ jobs:
           print('mode', d.get('mode'), 'fast', d.get('fast'))
           print('answer', d.get('answer'))
           print('tasks', d.get('tasks'))
-          for e in (d.get('events') or [])[:10]:
+          for e in (d.get('events') or [])[:12]:
               print('EVENT', e.get('time'), (e.get('detail') or '')[:160])
           PY
