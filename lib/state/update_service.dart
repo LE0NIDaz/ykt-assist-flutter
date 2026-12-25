@@ -3,6 +3,7 @@ import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
@@ -368,6 +369,29 @@ class UpdateService {
         headers: {'User-Agent': 'ykt-assist-updater'},
       ),
     );
+    if (Platform.isIOS) {
+      // iOS（尤其 5G 网络）优先 IPv6，TLS 握手在部分网络下会被中断；
+      // 下载时改为优先连 IPv4 地址，失败再回退其它解析结果。
+      dio.httpClientAdapter = IOHttpClientAdapter(createHttpClient: () {
+        final client = HttpClient();
+        client.connectionFactory = (uri, proxyHost, proxyPort) async {
+          final addresses = await InternetAddress.lookup(uri.host)
+              .timeout(const Duration(seconds: 8));
+          final v4 = addresses.where((a) => a.type == InternetAddressType.IPv4).toList();
+          final targets = v4.isNotEmpty ? v4 : addresses;
+          Object? lastError;
+          for (final addr in targets) {
+            try {
+              return await Socket.startConnect(addr, uri.port);
+            } catch (e) {
+              lastError = e;
+            }
+          }
+          throw lastError ?? Exception('无法连接 ${uri.host}');
+        };
+        return client;
+      });
+    }
     try {
       await dio.download(
         url,
