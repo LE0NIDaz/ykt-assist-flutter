@@ -150,6 +150,7 @@ class _CloudPageState extends State<CloudPage> {
         name: user.name.isEmpty ? user.uid : user.name,
         cookie: cookie,
         domain: user.server.host,
+        uid: user.uid,
       );
       if (!mounted) return;
       showMessage(context, '已上传，服务器现在共有 $count 个账号');
