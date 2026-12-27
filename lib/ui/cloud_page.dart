@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -83,6 +85,59 @@ class _CloudPageState extends State<CloudPage> {
       setState(() => _error = e.message);
     } catch (e) {
       setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  String _randomToken() {
+    const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    final r = Random.secure();
+    return List.generate(16, (_) => chars[r.nextInt(chars.length)]).join();
+  }
+
+  /// 已部署好的 Worker：粘贴地址后自动生成口令、调 /setup 设置并连接。
+  Future<void> _autoInit() async {
+    final raw = _url.text.trim();
+    if (raw.isEmpty) {
+      setState(() => _error = '先把部署好的 Worker 地址粘贴到「服务器地址」里');
+      return;
+    }
+    final base = CloudConfig(baseUrl: raw, token: '').normalizedUrl;
+    final token = _randomToken();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final api = CloudApi(CloudConfig(baseUrl: base, token: token));
+      final err = await api.setup(token);
+      if (err != null) {
+        if (mounted) {
+          setState(() {
+            _error = '自动设置口令失败：$err（如果之前设过口令，直接在下面填口令再点「连接并自检」）';
+          });
+        }
+        return;
+      }
+      _url.text = base;
+      _token.text = token;
+      final config = CloudConfig(baseUrl: base, token: token);
+      await config.save();
+      _config = config;
+      final items = await api.health();
+      final status = await api.status();
+      if (!mounted) return;
+      setState(() {
+        _checks = items;
+        _status = status;
+        if (!_dirty) _applyDraft(status);
+      });
+      showMessage(context, '已自动设置口令并连接');
+    } on RainException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -377,14 +432,11 @@ class _CloudPageState extends State<CloudPage> {
         title: const Text('怎么用'),
         content: const SingleChildScrollView(
           child: Text(
-            '① 点「一键部署」→ 用 GitHub 登录 → 授权 Cloudflare → 确认部署（约 2 分钟）\n\n'
-            '② 部署完进入该 Worker → Settings → Variables and Secrets，添加两个 Secret：\n'
-            '    · YKT_TOKEN：随便设一个口令\n'
-            '    · DATA_KEY：64 位十六进制（教程页有一键生成代码）\n\n'
-            '③ 同一个 Worker 的 Settings → Triggers，确认有 Cron：* * * * *\n\n'
-            '④ 回到这里，把 Worker 地址（https://xxx.workers.dev）和 YKT_TOKEN 填上\n\n'
-            '⑤ 点「连接并自检」，通过后点「上传凭据」\n\n'
-            '之后手机和电脑都不用管，Cloudflare 每分钟自查一次。',
+            '① 点「一键部署」→ 用 GitHub 登录 → 授权 Cloudflare → 确认部署（约 1–2 分钟）\n\n'
+            '② 部署完把 Worker 地址（https://xxx.workers.dev）粘贴到下面「服务器地址」\n\n'
+            '③ 点「自动设置口令并连接」：会自动生成口令、设置好并完成自检\n'
+            '    （也可以用浏览器打开这个地址，在页面里自己设一个口令，再回来填）\n\n'
+            '④ 自检通过后点「上传凭据」，之后就可以开始云端签到了',
           ),
         ),
         actions: [
@@ -417,7 +469,7 @@ class _CloudPageState extends State<CloudPage> {
         children: [
           Text(
             '服务器跑在 Cloudflare 上（免费、不用开电脑）。'
-            '没部署过就先点「一键部署」，按提示授权即可；部署完把地址和口令填在下面。',
+            '没部署过就先点「一键部署」，按提示授权即可；部署完把地址粘贴到下面，点「自动设置口令并连接」。',
             style: theme.textTheme.bodySmall,
           ),
           const SizedBox(height: 12),
@@ -439,6 +491,15 @@ class _CloudPageState extends State<CloudPage> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _busy ? null : _autoInit,
+              icon: const Icon(Icons.auto_fix_high_outlined),
+              label: const Text('自动设置口令并连接'),
+            ),
           ),
           const SizedBox(height: 16),
           TextField(
