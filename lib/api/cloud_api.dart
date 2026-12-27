@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 
 import '../core/errors.dart';
 import '../state/cloud_config.dart';
@@ -9,22 +12,35 @@ class CloudApi {
 
   final CloudConfig config;
 
-  Dio get _dio => Dio(
-        BaseOptions(
-          baseUrl: config.normalizedUrl,
-          connectTimeout: const Duration(seconds: 8),
-          receiveTimeout: const Duration(seconds: 20),
-          headers: {'X-Token': config.token},
-          validateStatus: (_) => true,
-        ),
-      );
+  Dio _buildDio({required bool direct}) {
+    final dio = Dio(
+      BaseOptions(
+        baseUrl: config.normalizedUrl,
+        connectTimeout: const Duration(seconds: 8),
+        receiveTimeout: const Duration(seconds: 20),
+        headers: {'X-Token': config.token},
+        validateStatus: (_) => true,
+      ),
+    );
+    if (direct) {
+      // 不走系统/平台的本地 HTTP 代理（有些代理 App 的端口是动态的，切换后会留下
+      // 失效的本地端口缓存，导致一直 Connection refused）。开 TUN/VPN 时直连仍然走 VPN。
+      dio.httpClientAdapter = IOHttpClientAdapter(createHttpClient: () {
+        final client = HttpClient();
+        client.findProxy = (uri) => 'DIRECT';
+        return client;
+      });
+    }
+    return dio;
+  }
 
-  /// 网络抖动（比如切代理、切后台）时自动重试一次，重试用新的连接。
+  /// 网络抖动（比如切代理、切后台）时自动重试：先直连（绕开本地代理缓存），
+  /// 失败再试一次平台默认（给只能走系统代理的网络留后路），最后再直连一次。
   Future<Response<dynamic>> _send(String path, {Map<String, dynamic>? body}) async {
     Object? lastError;
-    for (var attempt = 0; attempt < 2; attempt++) {
+    for (var attempt = 0; attempt < 3; attempt++) {
       try {
-        final dio = _dio;
+        final dio = _buildDio(direct: attempt != 1);
         return body == null
             ? await dio.get<dynamic>(path)
             : await dio.post<dynamic>(path, data: body);
@@ -34,8 +50,8 @@ class CloudApi {
             e.type == DioExceptionType.connectionTimeout ||
             e.type == DioExceptionType.receiveTimeout ||
             e.type == DioExceptionType.unknown;
-        if (!retryable || attempt == 1) break;
-        await Future<void>.delayed(const Duration(milliseconds: 400));
+        if (!retryable || attempt == 2) break;
+        await Future<void>.delayed(Duration(milliseconds: attempt == 0 ? 300 : 900));
       }
     }
     throw RainException(
@@ -70,6 +86,20 @@ class CloudApi {
       return Map<String, dynamic>.from(data);
     }
     throw RainException('服务器返回了意外的内容（HTTP ${response.statusCode}）');
+  }
+
+  /// 首次初始化：给还没设过口令的 Worker 设置访问口令（POST /setup）。
+  /// 成功返回 null，失败返回提示文字。
+  Future<String?> setup(String token) async {
+    final response = await _send('/setup', body: {'token': token});
+    Map<String, dynamic> data;
+    try {
+      data = _unwrap(response);
+    } on RainException catch (e) {
+      return e.message;
+    }
+    if (response.statusCode == 200 && data['ok'] == true) return null;
+    return (data['error'] ?? '设置口令失败（HTTP ${response.statusCode}）').toString();
   }
 
   /// 自检：DNS/TCP/TLS/接口/签到演练。
