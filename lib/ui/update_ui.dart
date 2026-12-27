@@ -64,9 +64,8 @@ class UpdateBanner extends StatelessWidget {
   }
 }
 
-/// 发现新版本弹窗：更新说明 + 必要性 + 三个下载入口。
+/// 发现新版本弹窗：版本号 + 更新说明 + 前往 GitHub 下载。
 Future<void> showUpdateDialog(BuildContext context, UpdateInfo info) {
-  final requiredUpdate = info.necessity == UpdateNecessity.required;
   return showDialog<void>(
     context: context,
     builder: (dialogContext) {
@@ -80,31 +79,9 @@ Future<void> showUpdateDialog(BuildContext context, UpdateInfo info) {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Text(
-                      'v${info.version}',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: requiredUpdate
-                            ? theme.colorScheme.errorContainer
-                            : theme.colorScheme.secondaryContainer,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        requiredUpdate ? '必须更新' : '可选更新',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: requiredUpdate
-                              ? theme.colorScheme.onErrorContainer
-                              : theme.colorScheme.onSecondaryContainer,
-                        ),
-                      ),
-                    ),
-                  ],
+                Text(
+                  'v${info.version}',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                 ),
                 const SizedBox(height: 12),
                 Text(info.notes.isEmpty ? '暂无更新说明' : info.notes),
