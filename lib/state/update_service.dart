@@ -32,22 +32,6 @@ const updateMirrors = <UpdateMirror>[
   UpdateMirror('ghproxy-net', 'ghproxy.net', 'https://ghproxy.net/', '备用镜像（可能较慢）'),
 ];
 
-enum UpdateNecessity { optional, required }
-
-/// 从更新说明里读“必要性”。约定格式（任选其一）：
-///   必要性：必须更新 / 必要性：可选更新
-///   [必须更新] / 【必须更新】
-UpdateNecessity necessityFromNotes(String notes) {
-  final m = RegExp(r'(?:更新)?必要性\s*[：:]\s*(必须|可选|推荐)').firstMatch(notes);
-  if (m != null) {
-    return m.group(1) == '必须' ? UpdateNecessity.required : UpdateNecessity.optional;
-  }
-  if (RegExp(r'[\[【（(]\s*必须更新\s*[\]】）)]').hasMatch(notes)) {
-    return UpdateNecessity.required;
-  }
-  return UpdateNecessity.optional;
-}
-
 class UpdateInfo {
   UpdateInfo({
     required this.version,
@@ -60,8 +44,6 @@ class UpdateInfo {
   final String notes;
   final String htmlUrl;
   final Map<String, String> assets;
-
-  UpdateNecessity get necessity => necessityFromNotes(notes);
 
   String get releasePageUrl =>
       htmlUrl.isNotEmpty ? htmlUrl : 'https://github.com/$_repo/releases/latest';
