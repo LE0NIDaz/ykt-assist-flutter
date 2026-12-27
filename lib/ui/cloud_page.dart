@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api/cloud_api.dart';
 import '../core/errors.dart';
 import '../core/http.dart';
+import '../core/log.dart';
 import '../models/user.dart';
 import '../state/accounts.dart';
 import '../state/ai.dart';
@@ -232,11 +233,12 @@ class _CloudPageState extends State<CloudPage> {
           failed.add('$label（$e）');
         }
       }
+      final summary = failed.isEmpty ? '已上传 $okCount 个账号' : '已上传 $okCount 个，失败：${failed.join('、')}';
+      Log.i('云端上传：$summary');
       if (!mounted) return;
-      showMessage(
-        context,
-        failed.isEmpty ? '已上传 $okCount 个账号' : '已上传 $okCount 个，失败：${failed.join('、')}',
-      );
+      showMessage(context, summary);
+      // 刷新状态，让账号列表和「最近记录」立刻看到这次上传
+      await _refreshStatus();
     });
   }
 
